@@ -21,12 +21,12 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/scope-80%25%20Bloat%20Cut%20(Focused%20Wedge)-059669?style=flat-square&labelColor=0f1e36&color=059669" alt="80% Bloat Cut">
-  <img src="https://img.shields.io/badge/prioritization-Deterministic%20ValueScore%20%26%20P0%20Safe%20Escalation-d97706?style=flat-square&labelColor=0f1e36&color=d97706" alt="Deterministic ValueScore & P0 Safe Escalation">
-  <img src="https://img.shields.io/badge/economics-Token%20%26%20Agent--Hour%20ROI-1d4ed8?style=flat-square&labelColor=0f1e36&color=1d4ed8" alt="Token & Agent-Hour ROI">
-  <img src="https://img.shields.io/badge/crew_gatekeeper-.rainmaker--inbox.jsonl-059669?style=flat-square&labelColor=0f1e36&color=059669" alt="Crew Gatekeeper .rainmaker-inbox.jsonl">
-  <a href="https://www.itsavibe.ai"><img src="https://img.shields.io/badge/provenance-VIBES%20Audit%20%26%20ROI%20Telemetry-d97706?style=flat-square&labelColor=0f1e36&color=d97706" alt="VIBES Provenance & ROI Telemetry"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.0%20%C2%B7%20AGPL--3.0-059669?style=flat-square&labelColor=0f1e36&color=059669" alt="v0.1.0 AGPL-3.0-only"></a>
+  <img src="https://img.shields.io/badge/scope-80%25%20Bloat%20Cut%20(Focused%20Wedge)-8b5cf6?style=flat-square&labelColor=0b0e1a&color=8b5cf6" alt="80% Bloat Cut">
+  <img src="https://img.shields.io/badge/prioritization-Deterministic%20ValueScore%20%26%20P0%20Safe%20Escalation-e11d48?style=flat-square&labelColor=0b0e1a&color=e11d48" alt="Deterministic ValueScore & P0 Safe Escalation">
+  <img src="https://img.shields.io/badge/economics-Token%20%26%20Agent--Hour%20ROI-38bdf8?style=flat-square&labelColor=0b0e1a&color=38bdf8" alt="Token & Agent-Hour ROI">
+  <img src="https://img.shields.io/badge/crew_gatekeeper-.rainmaker--inbox.jsonl-8b5cf6?style=flat-square&labelColor=0b0e1a&color=8b5cf6" alt="Crew Gatekeeper .rainmaker-inbox.jsonl">
+  <a href="https://www.itsavibe.ai"><img src="https://img.shields.io/badge/provenance-VIBES%20Audit%20%26%20ROI%20Telemetry-e11d48?style=flat-square&labelColor=0b0e1a&color=e11d48" alt="VIBES Provenance & ROI Telemetry"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.0%20%C2%B7%20AGPL--3.0-6366f1?style=flat-square&labelColor=0b0e1a&color=6366f1" alt="v0.1.0 AGPL-3.0-only"></a>
 </p>
 
 <p align="center">
