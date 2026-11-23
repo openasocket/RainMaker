@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """
-Builds RainMaker (Value Val) production assets in Dual Executive Themes:
-  - Executive Daylight (Light Mode): Crisp editorial ivory (#FAF8F2), boardroom navy (#0F1E36),
-    venture emerald (#059669), and executive gold (#D97706).
-  - After-Hours Boardroom Dark (Dark Mode): Deep midnight navy (#0B1324 / #121F36),
-    emerald (#10B981), and warm venture gold (#F59E0B).
+Builds RainMaker (Value Val) production assets in After-Hours Boardroom Dark
+with distinct non-green / non-gold executive palettes so RainMaker stands apart
+from NeckBeard (emerald/gold), PropellerHead (blueprint cyan/amber), and Hipster.
 
-Personas:
-  - Main character (default): Option C — Value-Based Valentina (The Product Queenpin)
-  - Companion persona:        Option A — Value-Based Valentino (The Deal-Closer Shark)
+Palettes (--palette 1|2|3, default 1):
+  1: Sovereign Violet & Red-Pen Crimson (Deep Midnight #0B0E1A, Royal Violet #8B5CF6, Red-Pen Crimson #F43F5E, Platinum Ice #38BDF8)
+  2: Executive Red-Pen Crimson & Platinum Steel (Gunmetal #0D1017, Crimson #E11D48, Platinum #E2E8F0, Royal Indigo #818CF8)
+  3: Electric Cobalt & Amethyst Slate (Obsidian Navy #0A101F, Cobalt #3B82F6, Amethyst #A855F7, Rose #FB7185)
 """
 
 import argparse
@@ -16,11 +15,74 @@ import base64
 import io
 import math
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
+ICONS_DIR = ASSETS / "icons"
+
+PALETTES = {
+    1: {
+        "name": "Palette 1 (Active Default): Sovereign Violet · Red-Pen Crimson · Platinum Ice",
+        "bg_left": (11, 14, 26, 255),        # Deep midnight indigo
+        "bg_right": (17, 21, 38, 255),       # After-hours boardroom slate
+        "card_bg": (11, 14, 26, 255),
+        "inner_bg": (16, 20, 36, 255),
+        "header_bg": (23, 27, 52, 255),
+        "outer_border": (139, 92, 246, 255), # Royal Violet (#8B5CF6)
+        "inner_border": (244, 63, 94, 155),  # Red-Pen Crimson (#F43F5E)
+        "header_col": (196, 181, 253, 255),  # Soft Lavender-Platinum (#C4B5FD)
+        "dot_col": (244, 63, 94, 255),       # Red-Pen Crimson dot (#F43F5E)
+        "check_col": (167, 139, 250, 255),   # Violet checkmark (#A78BFA)
+        "seg1_col": (167, 139, 250, 255),    # FOCUSED SCOPE: Violet (#A78BFA)
+        "seg2_col": (251, 113, 133, 255),    # HIGH IMPACT: Rose-Crimson (#FB7185)
+        "seg3_col": (125, 211, 252, 255),    # MEASURED ROI: Platinum Ice (#7DD3FC)
+        "pill_bg": (26, 18, 42, 255),
+        "pill_col": (251, 113, 133, 255),    # Red-Pen Rose-Crimson pill
+        "foot_link": (167, 139, 250, 255),
+    },
+    2: {
+        "name": "Palette 2: Red-Pen Executive Crimson · Platinum Silver · Royal Indigo",
+        "bg_left": (13, 15, 22, 255),
+        "bg_right": (20, 23, 34, 255),
+        "card_bg": (13, 15, 22, 255),
+        "inner_bg": (18, 21, 31, 255),
+        "header_bg": (32, 18, 28, 255),
+        "outer_border": (225, 29, 72, 255),  # Executive Crimson (#E11D48)
+        "inner_border": (148, 163, 184, 150),# Platinum Steel (#94A3B8)
+        "header_col": (251, 113, 133, 255),  # Rose-Crimson (#FB7185)
+        "dot_col": (225, 29, 72, 255),
+        "check_col": (244, 63, 94, 255),
+        "seg1_col": (251, 113, 133, 255),    # FOCUSED SCOPE: Crimson-Rose
+        "seg2_col": (226, 232, 240, 255),    # HIGH IMPACT: Platinum Silver (#E2E8F0)
+        "seg3_col": (129, 140, 248, 255),    # MEASURED ROI: Royal Indigo (#818CF8)
+        "pill_bg": (28, 17, 26, 255),
+        "pill_col": (226, 232, 240, 255),
+        "foot_link": (251, 113, 133, 255),
+    },
+    3: {
+        "name": "Palette 3: Brushed Gunmetal · Electric Cobalt · Amethyst Violet",
+        "bg_left": (10, 15, 28, 255),
+        "bg_right": (16, 24, 42, 255),
+        "card_bg": (10, 15, 28, 255),
+        "inner_bg": (15, 22, 38, 255),
+        "header_bg": (20, 32, 56, 255),
+        "outer_border": (59, 130, 246, 255), # Electric Cobalt (#3B82F6)
+        "inner_border": (168, 85, 247, 155), # Amethyst (#A855F7)
+        "header_col": (147, 197, 253, 255),
+        "dot_col": (168, 85, 247, 255),
+        "check_col": (96, 165, 250, 255),
+        "seg1_col": (96, 165, 250, 255),     # FOCUSED SCOPE: Cobalt
+        "seg2_col": (192, 132, 252, 255),    # HIGH IMPACT: Amethyst (#C084FC)
+        "seg3_col": (244, 114, 182, 255),    # MEASURED ROI: Magenta-Rose (#F472B6)
+        "pill_bg": (18, 25, 46, 255),
+        "pill_col": (192, 132, 252, 255),
+        "foot_link": (96, 165, 250, 255),
+    },
+}
 
 
 def load_mono_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
@@ -77,65 +139,42 @@ def wrap_svg_with_png(png_img: Image.Image, width: int, height: int, title: str,
     )
 
 
-def build_badge_png(sticker_img: Image.Image, dark: bool = False) -> Image.Image:
-    """
-    Renders the 912x56 (456x28 2x Retina) RainMaker Pill Badge in either:
-      - Executive Daylight (dark=False): Boardroom navy left cap + editorial ivory right pill, gold/emerald border
-      - After-Hours Boardroom Dark (dark=True): Deep midnight navy left cap + navy-slate right pill, gold/emerald border
-    """
+def build_badge_png(sticker_img: Image.Image, palette_id: int = 1) -> Image.Image:
+    pal = PALETTES[palette_id]
     W, H = 912, 56
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     divider_x = 244
     title = "RAINMAKER"
 
-    if dark:
-        bg_left = (11, 19, 36, 255)      # Midnight boardroom navy
-        bg_right = (18, 31, 54, 255)     # After-hours slate navy
-        border_col = (217, 119, 6, 235)  # Executive gold
-        dot_col = (245, 158, 11, 255)    # Venture gold dot
-        check_col = (16, 185, 129, 255)
-        segments = [
-            ("FOCUSED SCOPE", (16, 185, 129, 255)),
-            ("  ·  ", (148, 163, 184, 255)),
-            ("HIGH IMPACT", (245, 158, 11, 255)),
-            ("  ·  ", (148, 163, 184, 255)),
-            ("MEASURED ROI", (96, 165, 250, 255)),
-        ]
-    else:
-        bg_left = (15, 30, 54, 255)      # Deep executive navy cap
-        bg_right = (250, 248, 242, 255)  # Crisp editorial ivory
-        border_col = (180, 83, 9, 235)   # Rich executive gold border
-        dot_col = (217, 119, 6, 255)     # Executive gold dot
-        check_col = (4, 120, 87, 255)    # Deep venture emerald
-        segments = [
-            ("FOCUSED SCOPE", (4, 120, 87, 255)),
-            ("  ·  ", (100, 116, 139, 255)),
-            ("HIGH IMPACT", (180, 83, 9, 255)),
-            ("  ·  ", (100, 116, 139, 255)),
-            ("MEASURED ROI", (15, 30, 54, 255)),
-        ]
+    segments = [
+        ("FOCUSED SCOPE", pal["seg1_col"]),
+        ("  ·  ", (148, 163, 184, 255)),
+        ("HIGH IMPACT", pal["seg2_col"]),
+        ("  ·  ", (148, 163, 184, 255)),
+        ("MEASURED ROI", pal["seg3_col"]),
+    ]
 
-    draw.rounded_rectangle([1, 1, W - 2, H - 2], radius=12, fill=bg_right, outline=border_col, width=2)
+    draw.rounded_rectangle([1, 1, W - 2, H - 2], radius=12, fill=pal["bg_right"], outline=pal["outer_border"], width=2)
     left_mask = Image.new("L", (W, H), 0)
     lm_draw = ImageDraw.Draw(left_mask)
     lm_draw.rounded_rectangle([2, 2, W - 3, H - 3], radius=11, fill=255)
     lm_draw.rectangle([divider_x, 0, W, H], fill=0)
-    left_layer = Image.new("RGBA", (W, H), bg_left)
+    left_layer = Image.new("RGBA", (W, H), pal["bg_left"])
     img.paste(left_layer, (0, 0), left_mask)
-    draw.line([(divider_x, 2), (divider_x, H - 3)], fill=border_col, width=2)
+    draw.line([(divider_x, 2), (divider_x, H - 3)], fill=pal["outer_border"], width=2)
 
     head_h = 46
     head = sticker_img.resize((head_h, head_h), Image.Resampling.LANCZOS)
     img.alpha_composite(head, (12, (H - head_h) // 2))
-    draw.ellipse([48, 37, 58, 47], fill=dot_col)
+    draw.ellipse([48, 37, 58, 47], fill=pal["dot_col"])
 
     font_title = load_mono_font(22, bold=True)
     font_seg = load_mono_font(20, bold=True)
-    draw.text((70, 16), title, fill=(250, 248, 242, 255), font=font_title)
+    draw.text((70, 16), title, fill=(248, 250, 252, 255), font=font_title)
 
     cx = divider_x + 22
-    draw_check(draw, cx, 19, 16, check_col, width=3)
+    draw_check(draw, cx, 19, 16, pal["check_col"], width=3)
     cx += 26
     for text, col in segments:
         draw.text((cx, 17), text, fill=col, font=font_seg)
@@ -145,14 +184,8 @@ def build_badge_png(sticker_img: Image.Image, dark: bool = False) -> Image.Image
     return img
 
 
-def build_seal_png(clean_white: Image.Image, sticker_img: Image.Image, dark: bool = False) -> Image.Image:
-    """
-    Renders the 660x316 (380x182 SVG) Verification Seal Card in either:
-      - Executive Daylight (dark=False): Editorial ivory card (#FAF8F2), boardroom navy banner (#0F1E36),
-        emerald (#047857) & gold (#B45309) accents.
-      - After-Hours Boardroom Dark (dark=True): Deep midnight navy card (#0B1324), slate-navy banner (#15233D),
-        emerald (#10B981) & warm gold (#F59E0B) accents.
-    """
+def build_seal_png(sticker_img: Image.Image, palette_id: int = 1) -> Image.Image:
+    pal = PALETTES[palette_id]
     W, H = 660, 316
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -169,44 +202,9 @@ def build_seal_png(clean_white: Image.Image, sticker_img: Image.Image, dark: boo
     footer_left = "openasocket/RainMaker"
     footer_right = "· Built for real user outcomes, not engineering theater"
 
-    if dark:
-        card_bg = (11, 19, 36, 255)
-        inner_bg = (15, 25, 46, 255)
-        outer_border = (217, 119, 6, 255)
-        inner_border = (16, 185, 129, 150)
-        header_bg = (21, 35, 61, 255)
-        header_col = (245, 158, 11, 255)
-        dot_col = (16, 185, 129, 255)
-        headline_col = (248, 250, 252, 255)
-        check_icon_col = (16, 185, 129, 255)
-        check_text_col = (203, 213, 225, 255)
-        pill_bg = (23, 32, 48, 255)
-        pill_col = (245, 158, 11, 255)
-        divider_col = (217, 119, 6, 90)
-        foot_left_col = (96, 165, 250, 255)
-        foot_right_col = (148, 163, 184, 255)
-        portrait_src = sticker_img
-    else:
-        card_bg = (250, 248, 242, 255)     # Crisp editorial ivory
-        inner_bg = (255, 253, 249, 255)    # Warm ivory paper
-        outer_border = (15, 30, 54, 255)   # Deep boardroom navy
-        inner_border = (180, 83, 9, 170)   # Executive gold inner trim
-        header_bg = (15, 30, 54, 255)      # Deep boardroom navy banner
-        header_col = (251, 191, 36, 255)   # Gold banner lettering
-        dot_col = (16, 185, 129, 255)      # Emerald active indicator
-        headline_col = (15, 30, 54, 255)   # Deep boardroom navy headline
-        check_icon_col = (4, 120, 87, 255) # Venture emerald checkmarks
-        check_text_col = (30, 41, 59, 255) # Editorial slate-ink text
-        pill_bg = (254, 243, 199, 255)     # Soft gold-ivory pill fill
-        pill_col = (146, 64, 14, 255)      # Deep burnished gold text & border
-        divider_col = (15, 30, 54, 55)
-        foot_left_col = (4, 120, 87, 255)
-        foot_right_col = (71, 85, 105, 255)
-        portrait_src = clean_white
-
-    draw.rounded_rectangle([2, 2, W - 3, H - 3], radius=24, fill=card_bg, outline=outer_border, width=3)
-    draw.rounded_rectangle([8, 8, W - 9, H - 9], radius=20, fill=inner_bg, outline=inner_border, width=1)
-    draw.rounded_rectangle([14, 14, W - 15, 56], radius=14, fill=header_bg)
+    draw.rounded_rectangle([2, 2, W - 3, H - 3], radius=24, fill=pal["card_bg"], outline=pal["outer_border"], width=3)
+    draw.rounded_rectangle([8, 8, W - 9, H - 9], radius=20, fill=pal["inner_bg"], outline=pal["inner_border"], width=1)
+    draw.rounded_rectangle([14, 14, W - 15, 56], radius=14, fill=pal["header_bg"])
 
     f_header = load_mono_font(17, bold=True)
     f_head = load_mono_font(20, bold=True)
@@ -215,87 +213,180 @@ def build_seal_png(clean_white: Image.Image, sticker_img: Image.Image, dark: boo
     f_foot_b = load_mono_font(13, bold=True)
     f_foot = load_mono_font(12, bold=False)
 
-    draw_star(draw, 35, 35, 7, 3.2, header_col)
-    draw.text((54, 25), header_text, fill=header_col, font=f_header)
+    draw_star(draw, 35, 35, 7, 3.2, pal["header_col"])
+    draw.text((54, 25), header_text, fill=pal["header_col"], font=f_header)
     hb = draw.textbbox((54, 25), header_text, font=f_header)
-    draw_star(draw, hb[2] + 18, 35, 7, 3.2, header_col)
-    draw.ellipse([W - 48, 25, W - 28, 45], fill=dot_col)
+    draw_star(draw, hb[2] + 18, 35, 7, 3.2, pal["header_col"])
+    draw.ellipse([W - 48, 25, W - 28, 45], fill=pal["dot_col"])
 
     char_size = 166
-    if not dark:
-        # Frame the clean light-mode ink portrait in a subtle ivory/gold circular medallion
-        med_mask = Image.new("L", (char_size, char_size), 0)
-        ImageDraw.Draw(med_mask).rounded_rectangle([4, 4, char_size - 4, char_size - 4], radius=22, fill=255)
-        char_resized = portrait_src.resize((char_size, char_size), Image.Resampling.LANCZOS)
-        img.paste(char_resized, (16, 72), med_mask)
-        draw.rounded_rectangle([20, 76, 16 + char_size - 4, 72 + char_size - 4], radius=22, outline=(180, 83, 9, 120), width=2)
-    else:
-        char_resized = portrait_src.resize((char_size, char_size), Image.Resampling.LANCZOS)
-        img.alpha_composite(char_resized, (16, 72))
+    char_resized = sticker_img.resize((char_size, char_size), Image.Resampling.LANCZOS)
+    img.alpha_composite(char_resized, (16, 72))
 
     rx = 192
-    draw.text((rx, 72), headline, fill=headline_col, font=f_head)
+    draw.text((rx, 72), headline, fill=(248, 250, 252, 255), font=f_head)
 
     cy = 106
     for line in checks:
-        draw_check(draw, rx, cy + 2, 11, check_icon_col, width=2)
-        draw.text((rx + 18, cy), line, fill=check_text_col, font=f_check)
+        draw_check(draw, rx, cy + 2, 11, pal["check_col"], width=2)
+        draw.text((rx + 18, cy), line, fill=(203, 213, 225, 255), font=f_check)
         cy += 25
 
     pill_box = [rx, 212, W - 24, 250]
-    draw.rounded_rectangle(pill_box, radius=10, fill=pill_bg, outline=pill_col, width=2)
-    draw.text((rx + 14, 224), pill_text, fill=pill_col, font=f_pill)
+    draw.rounded_rectangle(pill_box, radius=10, fill=pal["pill_bg"], outline=pal["pill_col"], width=2)
+    draw.text((rx + 14, 224), pill_text, fill=pal["pill_col"], font=f_pill)
 
-    draw.line([(24, 270), (W - 24, 270)], fill=divider_col, width=1)
-    draw.text((24, 283), footer_left, fill=foot_left_col, font=f_foot_b)
+    draw.line([(24, 270), (W - 24, 270)], fill=(139, 92, 246, 85), width=1)
+    draw.text((24, 283), footer_left, fill=pal["foot_link"], font=f_foot_b)
     fb = draw.textbbox((24, 283), footer_left, font=f_foot_b)
-    draw.text((fb[2] + 8, 284), footer_right, fill=foot_right_col, font=f_foot)
+    draw.text((fb[2] + 8, 284), footer_right, fill=(148, 163, 184, 255), font=f_foot)
 
     return img
 
 
+def build_app_icon(sticker_dark: Image.Image, palette_id: int = 1, size: int = 1024) -> Image.Image:
+    pal = PALETTES[palette_id]
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    pad = int(size * 0.04)
+    rad = int(size * 0.22)
+    bw = max(4, int(size * 0.028))
+
+    draw.rounded_rectangle([pad, pad, size - pad, size - pad], radius=rad, fill=pal["card_bg"], outline=pal["outer_border"], width=bw)
+    inner_pad = int(size * 0.08)
+    char_sz = size - inner_pad * 2
+    ch = sticker_dark.resize((char_sz, char_sz), Image.Resampling.LANCZOS)
+    img.alpha_composite(ch, (inner_pad, inner_pad))
+
+    dot_r = int(size * 0.075)
+    cx, cy = int(size * 0.80), int(size * 0.80)
+    draw.ellipse([cx - dot_r, cy - dot_r, cx + dot_r, cy + dot_r], fill=pal["dot_col"], outline=pal["card_bg"], width=max(2, bw // 2))
+    return img
+
+
+def export_icon_suite(master_icon: Image.Image, out_dir: Path, root_favicon_path: Path):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sizes = [16, 32, 48, 64, 128, 180, 192, 256, 512, 1024]
+    resized = {s: master_icon.resize((s, s), Image.Resampling.LANCZOS) for s in sizes}
+
+    resized[16].save(out_dir / "favicon-16x16.png")
+    resized[32].save(out_dir / "favicon-32x32.png")
+    resized[48].save(out_dir / "favicon-48x48.png")
+    resized[180].save(out_dir / "apple-touch-icon.png")
+    resized[192].save(out_dir / "icon-192.png")
+    resized[512].save(out_dir / "icon-512.png")
+    resized[1024].save(out_dir / "icon-1024.png")
+
+    master_icon.save(root_favicon_path, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])
+    master_icon.save(ASSETS / "favicon.ico", format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])
+
+    iconset_dir = out_dir / "rainmaker.iconset"
+    iconset_dir.mkdir(parents=True, exist_ok=True)
+    icns_map = {
+        "icon_16x16.png": 16,
+        "icon_16x16@2x.png": 32,
+        "icon_32x32.png": 32,
+        "icon_32x32@2x.png": 64,
+        "icon_128x128.png": 128,
+        "icon_128x128@2x.png": 256,
+        "icon_256x256.png": 256,
+        "icon_256x256@2x.png": 512,
+        "icon_512x512.png": 512,
+        "icon_512x512@2x.png": 1024,
+    }
+    for fname, sz in icns_map.items():
+        resized[sz].save(iconset_dir / fname)
+    try:
+        subprocess.run(
+            ["/usr/bin/iconutil", "-c", "icns", str(iconset_dir), "-o", str(out_dir / "rainmaker.icns")],
+            check=True,
+            capture_output=True,
+        )
+    except Exception:
+        pass
+    shutil.rmtree(iconset_dir, ignore_errors=True)
+
+
+def build_palette_preview_sheet(c_sticker: Image.Image) -> Image.Image:
+    W, H = 1420, 1040
+    sheet = Image.new("RGBA", (W, H), (9, 11, 18, 255))
+    draw = ImageDraw.Draw(sheet)
+    f_title = load_mono_font(22, bold=True)
+    f_lbl = load_mono_font(16, bold=True)
+
+    draw.text((28, 20), "RAINMAKER — NON-GREEN / NON-GOLD EXECUTIVE BOARDROOM PALETTES", fill=(196, 181, 253, 255), font=f_title)
+    y = 64
+    for pid in (1, 2, 3):
+        pal = PALETTES[pid]
+        draw.rounded_rectangle([24, y, W - 24, y + 305], radius=16, fill=(14, 17, 28, 255), outline=pal["outer_border"], width=1)
+        draw.text((42, y + 14), pal["name"], fill=pal["header_col"], font=f_lbl)
+
+        b_img = build_badge_png(c_sticker, palette_id=pid).resize((684, 42), Image.Resampling.LANCZOS)
+        sheet.alpha_composite(b_img, (42, y + 52))
+
+        ic_img = build_app_icon(c_sticker, palette_id=pid, size=256).resize((150, 150), Image.Resampling.LANCZOS)
+        sheet.alpha_composite(ic_img, (42, y + 124))
+        draw.text((214, y + 164), "App Icon / favicon.ico\nZero green · Zero gold\nDistinct in 5-Character Crew", fill=(203, 213, 225, 255), font=load_mono_font(15))
+
+        s_img = build_seal_png(c_sticker, palette_id=pid).resize((560, 268), Image.Resampling.LANCZOS)
+        sheet.alpha_composite(s_img, (814, y + 22))
+        y += 320
+    return sheet
+
+
 def main():
-    c_white = Image.open(ASSETS / "valentina.png").convert("RGBA")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--palette", type=int, choices=[1, 2, 3], default=1)
+    parser.add_argument("--preview-sheet", action="store_true")
+    args = parser.parse_args()
+
     c_sticker = Image.open(ASSETS / "valentina-dark.png").convert("RGBA")
-    a_white = Image.open(ASSETS / "valentino.png").convert("RGBA")
     a_sticker = Image.open(ASSETS / "valentino-dark.png").convert("RGBA")
 
     svg_title = "RainMaker Verified — Focused Scope · High Impact · Measured ROI"
     svg_aria = "RainMaker Verified: Focused Scope, High Impact, Measured ROI"
 
-    # Hero light & dark adaptive portraits
-    c_white.save(ASSETS / "hero.png")
-    c_sticker.save(ASSETS / "hero-dark.png")
+    # Valentina Badges
+    badge_c = build_badge_png(c_sticker, palette_id=args.palette)
+    badge_c.save(ASSETS / "badge.png")
+    badge_c.save(ASSETS / "badge-dark.png")
+    (ASSETS / "badge.svg").write_text(wrap_svg_with_png(badge_c, 456, 28, svg_title, svg_aria), encoding="utf-8")
+    (ASSETS / "badge-dark.svg").write_text(wrap_svg_with_png(badge_c, 456, 28, svg_title, svg_aria), encoding="utf-8")
 
-    # Valentina Badges (Default = After-Hours Boardroom Dark)
-    badge_c_dark = build_badge_png(c_sticker, dark=True)
-    badge_c_dark.save(ASSETS / "badge.png")
-    badge_c_dark.save(ASSETS / "badge-dark.png")
-    (ASSETS / "badge.svg").write_text(wrap_svg_with_png(badge_c_dark, 456, 28, svg_title, svg_aria), encoding="utf-8")
-    (ASSETS / "badge-dark.svg").write_text(wrap_svg_with_png(badge_c_dark, 456, 28, svg_title, svg_aria), encoding="utf-8")
+    # Valentino Badges
+    badge_a = build_badge_png(a_sticker, palette_id=args.palette)
+    badge_a.save(ASSETS / "badge-valentino.png")
+    badge_a.save(ASSETS / "badge-valentino-dark.png")
+    (ASSETS / "badge-valentino.svg").write_text(wrap_svg_with_png(badge_a, 456, 28, svg_title, svg_aria), encoding="utf-8")
+    (ASSETS / "badge-valentino-dark.svg").write_text(wrap_svg_with_png(badge_a, 456, 28, svg_title, svg_aria), encoding="utf-8")
 
-    # Valentino Badges (Default = After-Hours Boardroom Dark)
-    badge_a_dark = build_badge_png(a_sticker, dark=True)
-    badge_a_dark.save(ASSETS / "badge-valentino.png")
-    badge_a_dark.save(ASSETS / "badge-valentino-dark.png")
-    (ASSETS / "badge-valentino.svg").write_text(wrap_svg_with_png(badge_a_dark, 456, 28, svg_title, svg_aria), encoding="utf-8")
-    (ASSETS / "badge-valentino-dark.svg").write_text(wrap_svg_with_png(badge_a_dark, 456, 28, svg_title, svg_aria), encoding="utf-8")
+    # Valentina Seals
+    seal_c = build_seal_png(c_sticker, palette_id=args.palette)
+    seal_c.save(ASSETS / "seal.png")
+    seal_c.save(ASSETS / "seal-dark.png")
+    (ASSETS / "seal.svg").write_text(wrap_svg_with_png(seal_c, 380, 182, svg_title, svg_aria), encoding="utf-8")
+    (ASSETS / "seal-dark.svg").write_text(wrap_svg_with_png(seal_c, 380, 182, svg_title, svg_aria), encoding="utf-8")
 
-    # Valentina Seals (Default = After-Hours Boardroom Dark)
-    seal_c_dark = build_seal_png(c_white, c_sticker, dark=True)
-    seal_c_dark.save(ASSETS / "seal.png")
-    seal_c_dark.save(ASSETS / "seal-dark.png")
-    (ASSETS / "seal.svg").write_text(wrap_svg_with_png(seal_c_dark, 380, 182, svg_title, svg_aria), encoding="utf-8")
-    (ASSETS / "seal-dark.svg").write_text(wrap_svg_with_png(seal_c_dark, 380, 182, svg_title, svg_aria), encoding="utf-8")
+    # Valentino Seals
+    seal_a = build_seal_png(a_sticker, palette_id=args.palette)
+    seal_a.save(ASSETS / "seal-valentino.png")
+    seal_a.save(ASSETS / "seal-valentino-dark.png")
+    (ASSETS / "seal-valentino.svg").write_text(wrap_svg_with_png(seal_a, 380, 182, svg_title, svg_aria), encoding="utf-8")
+    (ASSETS / "seal-valentino-dark.svg").write_text(wrap_svg_with_png(seal_a, 380, 182, svg_title, svg_aria), encoding="utf-8")
 
-    # Valentino Seals (Default = After-Hours Boardroom Dark)
-    seal_a_dark = build_seal_png(a_white, a_sticker, dark=True)
-    seal_a_dark.save(ASSETS / "seal-valentino.png")
-    seal_a_dark.save(ASSETS / "seal-valentino-dark.png")
-    (ASSETS / "seal-valentino.svg").write_text(wrap_svg_with_png(seal_a_dark, 380, 182, svg_title, svg_aria), encoding="utf-8")
-    (ASSETS / "seal-valentino-dark.svg").write_text(wrap_svg_with_png(seal_a_dark, 380, 182, svg_title, svg_aria), encoding="utf-8")
+    # App Icons & Favicons in the same palette
+    master_c = build_app_icon(c_sticker, palette_id=args.palette, size=1024)
+    export_icon_suite(master_c, ICONS_DIR, ROOT / "favicon.ico")
 
-    print("Promoted After-Hours Boardroom Dark as default badge and seal theme.")
+    master_a = build_app_icon(a_sticker, palette_id=args.palette, size=1024)
+    master_a.resize((512, 512), Image.Resampling.LANCZOS).save(ICONS_DIR / "valentino-icon-512.png")
+    master_a.save(ICONS_DIR / "valentino-favicon.ico", format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])
+
+    if args.preview_sheet:
+        sheet = build_palette_preview_sheet(c_sticker)
+        sheet.save(ASSETS / "palette-options-preview.png")
+
+    print(f"Built RainMaker assets with Palette {args.palette}: {PALETTES[args.palette]['name']}")
 
 
 if __name__ == "__main__":
