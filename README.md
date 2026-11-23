@@ -12,20 +12,28 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/openasocket/RainMaker"><img src="assets/badge.png" width="456" height="28" alt="RainMaker Verified: Focused Scope · High Impact · Measured ROI"></a>
+  <a href="https://github.com/openasocket/RainMaker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png">
+      <img src="assets/badge.png" width="456" height="28" alt="RainMaker Verified: Focused Scope · High Impact · Measured ROI">
+    </picture>
+  </a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/scope-80%25%20Bloat%20Cut%20(Focused%20Wedge)-111714?style=flat-square&labelColor=0b0e0c&color=22c55e" alt="80% Bloat Cut">
-  <img src="https://img.shields.io/badge/prioritization-Deterministic%20ValueScore%20%26%20P0%20Safe%20Escalation-111714?style=flat-square&labelColor=0b0e0c&color=38bdf8" alt="Deterministic ValueScore & P0 Safe Escalation">
-  <img src="https://img.shields.io/badge/economics-Token%20%26%20Agent--Hour%20ROI-111714?style=flat-square&labelColor=0b0e0c&color=f59e0b" alt="Token & Agent-Hour ROI">
-  <img src="https://img.shields.io/badge/crew_gatekeeper-.rainmaker--inbox.jsonl-111714?style=flat-square&labelColor=0b0e0c&color=22c55e" alt="Crew Gatekeeper .rainmaker-inbox.jsonl">
-  <a href="https://www.itsavibe.ai"><img src="https://img.shields.io/badge/provenance-VIBES%20Audit%20%26%20ROI%20Telemetry-111714?style=flat-square&labelColor=0b0e0c&color=38bdf8" alt="VIBES Provenance & ROI Telemetry"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.0%20%C2%B7%20MIT-111714?style=flat-square&labelColor=0b0e0c&color=22c55e" alt="v0.1.0 MIT"></a>
+  <img src="https://img.shields.io/badge/scope-80%25%20Bloat%20Cut%20(Focused%20Wedge)-059669?style=flat-square&labelColor=0f1e36&color=059669" alt="80% Bloat Cut">
+  <img src="https://img.shields.io/badge/prioritization-Deterministic%20ValueScore%20%26%20P0%20Safe%20Escalation-d97706?style=flat-square&labelColor=0f1e36&color=d97706" alt="Deterministic ValueScore & P0 Safe Escalation">
+  <img src="https://img.shields.io/badge/economics-Token%20%26%20Agent--Hour%20ROI-1d4ed8?style=flat-square&labelColor=0f1e36&color=1d4ed8" alt="Token & Agent-Hour ROI">
+  <img src="https://img.shields.io/badge/crew_gatekeeper-.rainmaker--inbox.jsonl-059669?style=flat-square&labelColor=0f1e36&color=059669" alt="Crew Gatekeeper .rainmaker-inbox.jsonl">
+  <a href="https://www.itsavibe.ai"><img src="https://img.shields.io/badge/provenance-VIBES%20Audit%20%26%20ROI%20Telemetry-d97706?style=flat-square&labelColor=0f1e36&color=d97706" alt="VIBES Provenance & ROI Telemetry"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.0%20%C2%B7%20MIT-059669?style=flat-square&labelColor=0f1e36&color=059669" alt="v0.1.0 MIT"></a>
 </p>
 
 <p align="center">
-  <img src="assets/hero.png" width="880" alt="RainMaker (Value Val): The smallest scope that delivers measurable user and business value, cuts 80% of speculative ceremony, and holds engineering spend accountable to verified outcomes.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
+    <img src="assets/hero.png" width="880" alt="RainMaker (Value Val): The smallest scope that delivers measurable user and business value, cuts 80% of speculative ceremony, and holds engineering spend accountable to verified outcomes.">
+  </picture>
 </p>
 
 <p align="center">
@@ -35,8 +43,8 @@
 
 | Default Persona: **Value-Based Valentina** (`/rainmaker persona valentina`) | Companion Persona: **Value-Based Valentino** (`/rainmaker persona valentino`) |
 | :---: | :---: |
-| <img src="assets/valentina.png" width="180" alt="Value-Based Valentina (Light)"> <img src="assets/valentina-dark.png" width="180" alt="Value-Based Valentina (Dark Sticker)"> | <img src="assets/valentino.png" width="180" alt="Value-Based Valentino (Light)"> <img src="assets/valentino-dark.png" width="180" alt="Value-Based Valentino (Dark Sticker)"> |
-| <img src="assets/badge.png" width="410" alt="Valentina Badge"> | <img src="assets/badge-valentino.png" width="410" alt="Valentino Badge"> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/valentina-dark.png"><img src="assets/valentina.png" width="200" alt="Value-Based Valentina"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/valentino-dark.png"><img src="assets/valentino.png" width="200" alt="Value-Based Valentino"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png"><img src="assets/badge.png" width="410" alt="Valentina Badge"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/badge-valentino-dark.png"><img src="assets/badge-valentino.png" width="410" alt="Valentino Badge"></picture> |
 
 ---
 
@@ -289,21 +297,41 @@ Hosts that load [`hooks/claude-hooks.json`](hooks/claude-hooks.json) run four ze
 ## The RainMaker Badge & Seal of Survival
 
 <p align="center">
-  <a href="https://github.com/openasocket/RainMaker"><img src="assets/badge.png" width="456" height="28" alt="RainMaker Verified: Focused Scope · High Impact · Measured ROI"></a>
+  <a href="https://github.com/openasocket/RainMaker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png">
+      <img src="assets/badge.png" width="456" height="28" alt="RainMaker Verified: Focused Scope · High Impact · Measured ROI">
+    </picture>
+  </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/openasocket/RainMaker"><img src="assets/seal.png" width="380" alt="Built & Verified with RainMaker — High-Leverage Product Verified"></a>
+  <a href="https://github.com/openasocket/RainMaker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
+      <img src="assets/seal.png" width="380" alt="Built & Verified with RainMaker — High-Leverage Product Verified">
+    </picture>
+  </a>
 </p>
 
 <details>
 <summary><strong>Switchable Companion Persona Badges (Value-Based Valentino — Option A)</strong></summary>
 <br>
 <p align="center">
-  <a href="https://github.com/openasocket/RainMaker"><img src="assets/badge-valentino.png" width="456" height="28" alt="RainMaker (Valentino) Verified: Focused Scope · High Impact · Measured ROI"></a>
+  <a href="https://github.com/openasocket/RainMaker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/badge-valentino-dark.png">
+      <img src="assets/badge-valentino.png" width="456" height="28" alt="RainMaker (Valentino) Verified: Focused Scope · High Impact · Measured ROI">
+    </picture>
+  </a>
 </p>
 <p align="center">
-  <a href="https://github.com/openasocket/RainMaker"><img src="assets/seal-valentino.png" width="380" alt="Built & Verified with RainMaker (Valentino) — High-Leverage Product Verified"></a>
+  <a href="https://github.com/openasocket/RainMaker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/seal-valentino-dark.png">
+      <img src="assets/seal-valentino.png" width="380" alt="Built & Verified with RainMaker (Valentino) — High-Leverage Product Verified">
+    </picture>
+  </a>
 </p>
 </details>
 
@@ -363,5 +391,10 @@ No runtime dependencies. Node 18 or later.
 ---
 
 <p align="center">
-  <a href="https://github.com/openasocket/RainMaker"><img src="assets/seal.png" width="380" alt="Built & Verified with RainMaker — High-Leverage Product Verified"></a>
+  <a href="https://github.com/openasocket/RainMaker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
+      <img src="assets/seal.png" width="380" alt="Built & Verified with RainMaker — High-Leverage Product Verified">
+    </picture>
+  </a>
 </p>
