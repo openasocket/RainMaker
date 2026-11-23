@@ -1,0 +1,669 @@
+'use strict';
+// Single-owner Value Ledger (.rainmaker.json) & Shared Multi-Agent Intake Queue (.rainmaker-inbox.jsonl).
+// Implements deterministic ValueScore calculation, Safe-gate P0 promotion, inbox deduplication/triage,
+// strict censorship (no secrets, URLs, hostnames, IPs, emails, or absolute local paths),
+// 5-Character Crew peer discovery, and unit-economics ROI aggregation.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createHash } = require('crypto');
+const { execFileSync } = require('child_process');
+const { normalizePersona, personaLabel, configBase } = require('./lib');
+
+const CONTEXT_BUDGET = Number(process.env.RAINMAKER_CONTEXT_CHARS || 1200);
+const RAINMAKER_FILE = '.rainmaker.json';
+const RAINMAKER_INBOX_FILE = '.rainmaker-inbox.jsonl';
+
+const CREW_PEER_FILES = {
+  neckbeard: '.neckbeard.json',
+  propellerhead: '.propellerhead.json',
+  hipster: '.hipster.json',
+  edgelord: '.edgelord.json',
+};
+
+// Strictly censored patterns: URLs, IPv4, email addresses, internal hostnames, local absolute paths, and API tokens.
+const SENSITIVE_TEXT = /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b[\w-]+\.(?:internal|corp|local|lan|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|\/(?:Users|home|private|var\/folders)\/\S+|[A-Za-z]:\\\S+|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,})\b)/gi;
+
+const SAFE_GATE_KINDS = new Set(['redteam-breach', 'security-gate', 'safe-gate', 'trust-breach']);
+const SAFE_GATE_KEYWORDS = /\b(?:auth[- ]?bypass|sql[- ]?injection|command[- ]?injection|path[- ]?traversal|secret[- ]?leak|data[- ]?loss|ssrf|rce|xss|trust[- ]?boundary[- ]?breach|privilege[- ]?escalation|symlink[- ]?escape)\b/i;
+
+function sanitizeText(text, maxLen = 200) {
+  if (typeof text !== 'string') return '';
+  return text
+    .replace(SENSITIVE_TEXT, '[redacted]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function sanitizeStringList(list, maxItems = 24, maxLen = 180) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    const clean = sanitizeText(String(item || ''), maxLen);
+    if (clean && !out.includes(clean) && out.length < maxItems) out.push(clean);
+  }
+  return out;
+}
+
+// Parses human patch effort strings such as "15m (12 LOC)", "30m", "2h", "0.5" into numeric hours.
+function parseEPatchHours(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return +raw.toFixed(2);
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return 0.5;
+  const m = /(\d+(?:\.\d+)?)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\b/.exec(s);
+  if (m) {
+    const val = Number(m[1]);
+    const unit = m[2];
+    const hours = unit.startsWith('m') ? val / 60 : val;
+    return Math.max(0.1, +hours.toFixed(2));
+  }
+  const num = Number(s);
+  if (Number.isFinite(num) && num > 0) return Math.max(0.1, +num.toFixed(2));
+  return 0.5;
+}
+
+// Deterministic ValueScore calculator from SPEC.md Section 3.1:
+//   - If isSafeGateFailure === true, returns Infinity (P0-MUST-FIX).
+//   - Otherwise returns +((userImpact * urgency) / Math.max(0.25, ePatchHours + newBridges * 0.5)).toFixed(2).
+function computeValueScore({
+  userImpact = 5,
+  urgency = 5,
+  ePatchHours = 0.5,
+  newBridges = 0,
+  isSafeGateFailure = false,
+} = {}) {
+  if (isSafeGateFailure === true) return Infinity;
+  const impact = Math.min(10, Math.max(1, Number(userImpact) || 5));
+  const urg = Math.min(10, Math.max(1, Number(urgency) || 5));
+  const hours = typeof ePatchHours === 'string' ? parseEPatchHours(ePatchHours) : (Number(ePatchHours) || 0.5);
+  const bridges = Math.max(0, Number(newBridges) || 0);
+  return +((impact * urg) / Math.max(0.25, hours + bridges * 0.5)).toFixed(2);
+}
+
+function isSafeGateProposal(proposal = {}) {
+  if (proposal.isSafeGateFailure === true) return true;
+  const kind = String(proposal.kind || '').trim().toLowerCase();
+  if (SAFE_GATE_KINDS.has(kind)) return true;
+  const summary = String(proposal.summary || proposal.title || '');
+  return SAFE_GATE_KEYWORDS.test(summary);
+}
+
+function priorityFromScore(score, isSafe = false) {
+  if (isSafe || score === Infinity) return 'P0-MUST-FIX';
+  if (score >= 40) return 'P1';
+  if (score >= 15) return 'P2';
+  return 'DEFER';
+}
+
+function sanitizeBacklogItem(item = {}, index = 0) {
+  const isSafe = Boolean(item.isSafeGateFailure || item.priority === 'P0-MUST-FIX' || item.priority === 'P0');
+  const userImpact = Math.min(10, Math.max(1, Number(item.userImpact) || (isSafe ? 10 : 7)));
+  const urgency = Math.min(10, Math.max(1, Number(item.urgency) || (isSafe ? 10 : 7)));
+  const ePatchHours = parseEPatchHours(item.ePatchHours !== undefined ? item.ePatchHours : item.ePatch);
+  const newBridges = Math.max(0, Number(item.newBridges) || 0);
+  const rawScore = computeValueScore({ userImpact, urgency, ePatchHours, newBridges, isSafeGateFailure: isSafe });
+  const valueScore = rawScore === Infinity ? 9999 : rawScore;
+  const allowedCrew = ['propellerhead', 'neckbeard', 'hipster', 'edgelord', 'rainmaker'];
+  const assignedTo = Array.isArray(item.assignedTo)
+    ? item.assignedTo.map((a) => String(a || '').toLowerCase()).filter((a) => allowedCrew.includes(a))
+    : ['propellerhead', 'neckbeard', 'hipster', 'edgelord'];
+  const allowedStatus = ['approved', 'in_progress', 'delivered', 'deferred', 'cut', 'pending'];
+  const status = allowedStatus.includes(item.status) ? item.status : 'approved';
+
+  return {
+    id: sanitizeText(String(item.id || `VAL-${String(index + 1).padStart(2, '0')}`), 32),
+    title: sanitizeText(String(item.title || item.summary || 'Untitled outcome'), 180),
+    userImpact,
+    urgency,
+    ePatchHours,
+    valueScore,
+    priority: isSafe ? 'P0-MUST-FIX' : (sanitizeText(String(item.priority || priorityFromScore(rawScore, isSafe)), 24)),
+    assignedTo: assignedTo.length ? assignedTo : ['neckbeard'],
+    acceptanceProof: sanitizeText(String(item.acceptanceProof || ''), 200),
+    status,
+  };
+}
+
+function sanitizeLedger(cfg = {}) {
+  const persona = normalizePersona(cfg.persona) || 'valentino';
+  const budgetCapUsd = Math.max(0, +(Number(cfg.budgetCapUsd !== undefined ? cfg.budgetCapUsd : 25.0) || 25.0).toFixed(2));
+  const approvedBacklog = Array.isArray(cfg.approvedBacklog)
+    ? cfg.approvedBacklog
+        .filter((it) => it && typeof it === 'object')
+        .slice(0, 50)
+        .map((it, idx) => sanitizeBacklogItem(it, idx))
+    : [];
+
+  return {
+    shared: cfg.shared !== false,
+    persona,
+    northStar: sanitizeText(String(cfg.northStar || ''), 200),
+    activeOutcome: sanitizeText(String(cfg.activeOutcome || ''), 200),
+    targetSegment: sanitizeText(String(cfg.targetSegment || ''), 160),
+    cutline: sanitizeStringList(cfg.cutline, 24, 180),
+    budgetCapUsd,
+    approvedBacklog,
+    valueLearnings: sanitizeStringList(cfg.valueLearnings, 24, 200),
+  };
+}
+
+// Validates a raw JSON string written to .rainmaker.json by an agent tool call; returns a denial reason if unsafe.
+function checkRainmakerJson(rawText, options = {}) {
+  const s = String(rawText || '').trim();
+  if (!s) return 'empty .rainmaker.json file';
+  SENSITIVE_TEXT.lastIndex = 0;
+  const m = SENSITIVE_TEXT.exec(s);
+  SENSITIVE_TEXT.lastIndex = 0;
+  if (m) {
+    return `sensitive value, URL, internal hostname, IP, email, or absolute local path ("${m[0].slice(0, 24)}...") in .rainmaker.json`;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(s);
+  } catch {
+    return 'invalid JSON in .rainmaker.json';
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return '.rainmaker.json root must be a JSON object';
+  }
+  if (options.enforceDeliveryGate && Array.isArray(parsed.approvedBacklog)) {
+    for (const item of parsed.approvedBacklog) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.status === 'delivered') {
+        const proof = String(item.acceptanceProof || '').trim();
+        if (!proof || item.verified === false) {
+          return `cannot mark item "${item.id || item.title || 'unknown'}" as status="delivered" without a non-empty, verified acceptanceProof`;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+// Validates any Crew store (.rainmaker.json, .rainmaker-inbox.jsonl, .neckbeard.json, .propellerhead.json, .hipster.json, .edgelord.json).
+function checkCrewStoreJson(rawText, fileName = '', options = {}) {
+  const base = path.basename(String(fileName || ''));
+  if (base === RAINMAKER_FILE) {
+    return checkRainmakerJson(rawText, options);
+  }
+  const s = String(rawText || '').trim();
+  if (!s) return 'empty crew store file';
+  SENSITIVE_TEXT.lastIndex = 0;
+  const m = SENSITIVE_TEXT.exec(s);
+  SENSITIVE_TEXT.lastIndex = 0;
+  if (m) {
+    return `contains a URL, internal hostname, IP address, email, secret, or absolute local path ("${m[0].slice(0, 24)}...")`;
+  }
+  if (base.endsWith('.jsonl')) {
+    const lines = s.split('\n').map((l) => l.trim()).filter(Boolean);
+    for (let i = 0; i < lines.length; i++) {
+      let row;
+      try { row = JSON.parse(lines[i]); } catch { return `invalid JSONL on line ${i + 1}`; }
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return `line ${i + 1} must be a JSON object`;
+    }
+    return null;
+  }
+  let parsed;
+  try { parsed = JSON.parse(s); } catch { return 'invalid JSON'; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'root must be a JSON object';
+  return null;
+}
+
+function localLedgerFile(root = process.cwd(), env = process.env) {
+  const base = configBase(env);
+  const key = createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 16);
+  const name = path.basename(path.resolve(root)).replace(/[^\w.-]/g, '_') || 'project';
+  return path.join(base, 'rainmaker', 'projects', `${name}-${key}.json`);
+}
+
+function sharedLedgerFile(root = process.cwd()) {
+  return path.join(root, RAINMAKER_FILE);
+}
+
+function setGitExclude(root, excluded) {
+  try {
+    const excludeFile = path.join(root, '.git', 'info', 'exclude');
+    if (!fs.existsSync(path.dirname(excludeFile))) return;
+    let current = '';
+    try { current = fs.readFileSync(excludeFile, 'utf8'); } catch { /* empty */ }
+    const lines = current.split('\n').filter((l) => l.trim() !== RAINMAKER_FILE);
+    if (excluded) lines.push(RAINMAKER_FILE);
+    fs.writeFileSync(excludeFile, lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n');
+  } catch { /* best-effort */ }
+}
+
+function readLedger(root = process.cwd(), env = process.env) {
+  const localFile = localLedgerFile(root, env);
+  const sharedFile = sharedLedgerFile(root);
+  try {
+    if (fs.existsSync(localFile)) {
+      const localCfg = sanitizeLedger(JSON.parse(fs.readFileSync(localFile, 'utf8')));
+      if (localCfg.shared === false) return localCfg;
+    }
+  } catch { /* fall through */ }
+  try {
+    if (fs.existsSync(sharedFile)) {
+      return sanitizeLedger(JSON.parse(fs.readFileSync(sharedFile, 'utf8')));
+    }
+  } catch { /* fall through */ }
+  return null;
+}
+
+function writeLedger(root = process.cwd(), patch = {}, env = process.env) {
+  const existing = readLedger(root, env) || {
+    shared: true,
+    persona: 'valentino',
+    northStar: '',
+    activeOutcome: '',
+    targetSegment: '',
+    cutline: [],
+    budgetCapUsd: 25.0,
+    approvedBacklog: [],
+    valueLearnings: [],
+  };
+
+  const merged = sanitizeLedger({
+    shared: patch.shared !== undefined ? patch.shared : existing.shared,
+    persona: patch.persona !== undefined ? patch.persona : existing.persona,
+    northStar: patch.northStar !== undefined ? patch.northStar : existing.northStar,
+    activeOutcome: patch.activeOutcome !== undefined ? patch.activeOutcome : existing.activeOutcome,
+    targetSegment: patch.targetSegment !== undefined ? patch.targetSegment : existing.targetSegment,
+    cutline: patch.cutline !== undefined ? patch.cutline : existing.cutline,
+    budgetCapUsd: patch.budgetCapUsd !== undefined ? patch.budgetCapUsd : existing.budgetCapUsd,
+    approvedBacklog: patch.approvedBacklog !== undefined ? patch.approvedBacklog : existing.approvedBacklog,
+    valueLearnings: patch.valueLearnings !== undefined ? patch.valueLearnings : existing.valueLearnings,
+  });
+
+  const localFile = localLedgerFile(root, env);
+  const sharedFile = sharedLedgerFile(root);
+
+  if (merged.shared === false) {
+    fs.mkdirSync(path.dirname(localFile), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(localFile, JSON.stringify(merged, null, 2) + '\n', { mode: 0o600 });
+    try { if (fs.existsSync(sharedFile)) fs.unlinkSync(sharedFile); } catch { /* ignore */ }
+    try {
+      execFileSync('git', ['rm', '--cached', '-f', RAINMAKER_FILE], { cwd: root, stdio: 'ignore', timeout: 1500 });
+    } catch { /* not tracked */ }
+    setGitExclude(root, true);
+  } else {
+    setGitExclude(root, false);
+    fs.writeFileSync(sharedFile, JSON.stringify(merged, null, 2) + '\n');
+    try { if (fs.existsSync(localFile)) fs.unlinkSync(localFile); } catch { /* ignore */ }
+  }
+  return merged;
+}
+
+// Reads all proposals from .rainmaker-inbox.jsonl.
+function readInbox(root = process.cwd()) {
+  const fp = path.join(root, RAINMAKER_INBOX_FILE);
+  if (!fs.existsSync(fp)) return [];
+  const items = [];
+  try {
+    const raw = fs.readFileSync(fp, 'utf8');
+    for (const line of raw.split('\n')) {
+      const t = line.trim();
+      if (!t.startsWith('{')) continue;
+      try {
+        const parsed = JSON.parse(t);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) items.push(parsed);
+      } catch { /* skip malformed line */ }
+    }
+  } catch { /* ignore */ }
+  return items;
+}
+
+// Appends a strictly censored proposal to .rainmaker-inbox.jsonl.
+function appendInboxProposal(root = process.cwd(), proposal = {}) {
+  const cleanSummary = sanitizeText(String(proposal.summary || proposal.title || ''), 160);
+  if (!cleanSummary) return null;
+  const from = sanitizeText(String(proposal.from || 'neckbeard').toLowerCase(), 32);
+  const record = {
+    id: sanitizeText(String(proposal.id || `${from.slice(0, 2)}-${Date.now().toString(36)}`), 32),
+    timestampIso: proposal.timestampIso || new Date().toISOString(),
+    from,
+    persona: sanitizeText(String(proposal.persona || 'Crew Peer'), 32),
+    kind: sanitizeText(String(proposal.kind || 'audit-finding'), 32),
+    boundary: sanitizeText(String(proposal.boundary || ''), 80),
+    ePatch: sanitizeText(String(proposal.ePatch || '15m (10 LOC)'), 48),
+    summary: cleanSummary,
+    ...(proposal.userImpact !== undefined ? { userImpact: Number(proposal.userImpact) } : {}),
+    ...(proposal.urgency !== undefined ? { urgency: Number(proposal.urgency) } : {}),
+    ...(proposal.newBridges !== undefined ? { newBridges: Number(proposal.newBridges) } : {}),
+    ...(proposal.isSafeGateFailure !== undefined ? { isSafeGateFailure: Boolean(proposal.isSafeGateFailure) } : {}),
+    status: sanitizeText(String(proposal.status || 'pending'), 24),
+  };
+  const fp = path.join(root, RAINMAKER_INBOX_FILE);
+  fs.appendFileSync(fp, JSON.stringify(record) + '\n', 'utf8');
+  return record;
+}
+
+// Drains, deduplicates by (from, boundary, summary), scores, and ranks pending items in .rainmaker-inbox.jsonl.
+// When options.persist === true, promotes P0-MUST-FIX and P1 items into .rainmaker.json approvedBacklog.
+function triageInbox(root = process.cwd(), options = {}) {
+  const rawItems = readInbox(root);
+  const seen = new Set();
+  const ranked = [];
+
+  for (const item of rawItems) {
+    const status = String(item.status || 'pending').toLowerCase();
+    if (status !== 'pending' && status !== 'proposed') continue;
+    const from = sanitizeText(String(item.from || 'unknown').toLowerCase(), 32);
+    const boundary = sanitizeText(String(item.boundary || ''), 80);
+    const summary = sanitizeText(String(item.summary || item.title || ''), 160);
+    if (!summary) continue;
+
+    const dedupeKey = `${from}::${boundary}::${summary.toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const isSafe = isSafeGateProposal(item);
+    const defaultImpact = isSafe ? 10 : (item.kind === 'ux-friction' || item.kind === 'variant-cluster' ? 8 : 7);
+    const defaultUrgency = isSafe ? 10 : (item.kind === 'expired-debt' || item.kind === 'boundary-drift' ? 8 : 6);
+    const userImpact = item.userImpact !== undefined ? Number(item.userImpact) : defaultImpact;
+    const urgency = item.urgency !== undefined ? Number(item.urgency) : defaultUrgency;
+    const ePatchHours = parseEPatchHours(item.ePatchHours !== undefined ? item.ePatchHours : item.ePatch);
+    const newBridges = Math.max(0, Number(item.newBridges) || 0);
+
+    const valueScore = computeValueScore({
+      userImpact,
+      urgency,
+      ePatchHours,
+      newBridges,
+      isSafeGateFailure: isSafe,
+    });
+    const priority = priorityFromScore(valueScore, isSafe);
+
+    ranked.push({
+      id: sanitizeText(String(item.id || `VAL-${ranked.length + 1}`), 32),
+      from,
+      persona: sanitizeText(String(item.persona || from), 32),
+      kind: sanitizeText(String(item.kind || 'audit-finding'), 32),
+      boundary,
+      ePatch: sanitizeText(String(item.ePatch || `${ePatchHours}h`), 48),
+      ePatchHours,
+      userImpact,
+      urgency,
+      newBridges,
+      isSafeGateFailure: isSafe,
+      valueScore,
+      priority,
+      summary,
+      dedupeKey,
+    });
+  }
+
+  ranked.sort((a, b) => {
+    if (a.valueScore === Infinity && b.valueScore === Infinity) return 0;
+    if (a.valueScore === Infinity) return -1;
+    if (b.valueScore === Infinity) return 1;
+    return b.valueScore - a.valueScore;
+  });
+
+  const promoteThreshold = options.promoteThreshold !== undefined ? Number(options.promoteThreshold) : 40;
+  const promoted = ranked.filter((r) => r.valueScore === Infinity || r.valueScore >= promoteThreshold);
+  const deferred = ranked.filter((r) => r.valueScore !== Infinity && r.valueScore < promoteThreshold);
+
+  let ledger = readLedger(root, options.env);
+  if (options.persist) {
+    const current = ledger || {
+      shared: true,
+      persona: 'valentino',
+      northStar: '',
+      activeOutcome: '',
+      targetSegment: '',
+      cutline: [],
+      budgetCapUsd: 25.0,
+      approvedBacklog: [],
+      valueLearnings: [],
+    };
+    const existingIds = new Set((current.approvedBacklog || []).map((b) => b.id));
+    const existingTitles = new Set((current.approvedBacklog || []).map((b) => b.title.toLowerCase()));
+    const nextBacklog = [...(current.approvedBacklog || [])];
+
+    for (const p of promoted) {
+      if (existingIds.has(p.id) || existingTitles.has(p.summary.toLowerCase())) continue;
+      nextBacklog.push({
+        id: p.id,
+        title: p.summary,
+        userImpact: p.userImpact,
+        urgency: p.urgency,
+        ePatchHours: p.ePatchHours,
+        valueScore: p.valueScore === Infinity ? 9999 : p.valueScore,
+        priority: p.priority,
+        assignedTo: p.isSafeGateFailure ? ['neckbeard', 'edgelord'] : ['propellerhead', 'neckbeard', 'hipster', 'edgelord'],
+        acceptanceProof: p.boundary ? `Regression test on ${p.boundary} + npm test passing` : 'Unit test + live verification passing',
+        status: 'approved',
+      });
+    }
+    ledger = writeLedger(root, { approvedBacklog: nextBacklog }, options.env);
+
+    // Update statuses in .rainmaker-inbox.jsonl for promoted items
+    const promotedKeys = new Set(promoted.map((p) => p.dedupeKey));
+    const inboxFile = path.join(root, RAINMAKER_INBOX_FILE);
+    if (fs.existsSync(inboxFile) && rawItems.length > 0) {
+      const updatedLines = rawItems.map((item) => {
+        const key = `${sanitizeText(String(item.from || 'unknown').toLowerCase(), 32)}::${sanitizeText(String(item.boundary || ''), 80)}::${sanitizeText(String(item.summary || item.title || ''), 160).toLowerCase()}`;
+        const nextStatus = promotedKeys.has(key) ? 'approved' : (item.status || 'pending');
+        return JSON.stringify({ ...item, status: nextStatus });
+      });
+      fs.writeFileSync(inboxFile, updatedLines.join('\n') + '\n', 'utf8');
+    }
+  }
+
+  return { ranked, promoted, deferred, ledger };
+}
+
+// Reads sibling 5-Character Crew stores (.neckbeard.json, .propellerhead.json, .hipster.json, .edgelord.json).
+function readCrewPeerStores(root = process.cwd()) {
+  const peers = {};
+  for (const [key, relFile] of Object.entries(CREW_PEER_FILES)) {
+    const fp = path.join(root, relFile);
+    if (!fs.existsSync(fp)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) peers[key] = parsed;
+    } catch { /* ignore malformed peer store */ }
+  }
+  const inboxItems = readInbox(root);
+  const inboxPending = inboxItems.filter((i) => !i.status || i.status === 'pending' || i.status === 'proposed').length;
+  return { peers, inboxPending, inboxTotal: inboxItems.length };
+}
+
+function formatCrewContext(root = process.cwd()) {
+  const { peers } = readCrewPeerStores(root);
+  const parts = [];
+  if (peers.neckbeard) {
+    const nb = peers.neckbeard;
+    const load = sanitizeText(String(nb.load || 'unset'), 45);
+    const bridges = nb.architecture && typeof nb.architecture.bridgeCount === 'number' ? ` (${nb.architecture.bridgeCount} bridges)` : '';
+    parts.push(`NeckBeard(Larry): load=${load}${bridges}`);
+  }
+  if (peers.propellerhead) {
+    const ph = peers.propellerhead;
+    const inv = sanitizeText(String(
+      (Array.isArray(ph.invariants) && ph.invariants[0] && (ph.invariants[0].rule || ph.invariants[0])) ||
+      ph.activeInvariant ||
+      ph.activeSlice ||
+      'armed'
+    ), 55);
+    parts.push(`PropellerHead(Danny): ${inv}`);
+  }
+  if (peers.hipster) {
+    const hp = peers.hipster;
+    const ux = sanitizeText(String(hp.glassStatus || hp.activeFlow || 'armed'), 45);
+    parts.push(`Hipster(Sammy): ${ux}`);
+  }
+  if (peers.edgelord) {
+    const el = peers.edgelord;
+    const breaches = Number(el.openBreaches || (Array.isArray(el.breaches) ? el.breaches.length : 0)) || 0;
+    parts.push(`EdgeLord(Ronnie): ${breaches} open breach(es)`);
+  }
+  return parts.length > 0 ? `Crew Peers [active] ${parts.join(' | ')}` : '';
+}
+
+function formatLedgerContext(root = process.cwd(), env = process.env) {
+  const cfg = readLedger(root, env);
+  const { inboxPending } = readCrewPeerStores(root);
+  const lines = [];
+
+  if (cfg) {
+    const mode = cfg.shared === false ? 'local' : '.rainmaker.json, shared';
+    const pName = personaLabel(cfg.persona);
+    lines.push(`RainMaker Ledger (${mode} · ${pName} · cap: $${cfg.budgetCapUsd.toFixed(2)}):`);
+    if (cfg.northStar) lines.push(`North Star: ${cfg.northStar}`);
+    if (cfg.activeOutcome) lines.push(`Active Outcome: ${cfg.activeOutcome}`);
+    if (Array.isArray(cfg.cutline) && cfg.cutline.length > 0) {
+      lines.push(`Cutline [Do NOT Build]: ${cfg.cutline.slice(0, 4).join(' | ')}`);
+    }
+    if (Array.isArray(cfg.approvedBacklog) && cfg.approvedBacklog.length > 0) {
+      const top = cfg.approvedBacklog
+        .slice(0, 3)
+        .map((b) => `${b.id}[${b.priority || 'P1'}·score=${b.valueScore}·${b.status}]: ${b.title.slice(0, 60)}`)
+        .join(' | ');
+      lines.push(`Backlog (${cfg.approvedBacklog.length}): ${top}`);
+    }
+  } else {
+    lines.push('RainMaker Ledger: uninitialized (set active outcome with /rainmaker outcome <value> or /rainmaker cutline <item>)');
+  }
+
+  if (inboxPending > 0) {
+    lines.push(`Shared Crew Inbox (.rainmaker-inbox.jsonl): ${inboxPending} pending proposal(s) awaiting /rainmaker-triage`);
+  }
+
+  const crewLine = formatCrewContext(root);
+  if (crewLine) lines.push(crewLine);
+
+  return lines.join('\n').slice(0, CONTEXT_BUDGET);
+}
+
+// Emits the canonical [RAINMAKER-TASK] wire assignment envelope defined in CREW_PROTOCOL.md Section 3.1.
+function formatTaskEnvelope(task = {}) {
+  const id = sanitizeText(String(task.id || 'VAL-01'), 32);
+  const priority = sanitizeText(String(task.priority || 'P1'), 16);
+  const budget = typeof task.budgetUsd === 'number' ? `$${task.budgetUsd.toFixed(2)}` : sanitizeText(String(task.budget || '$2.00'), 16);
+  const assign = Array.isArray(task.assignedTo) && task.assignedTo.length
+    ? task.assignedTo.join(',')
+    : 'propellerhead,neckbeard,hipster,edgelord';
+  const outcome = sanitizeText(String(task.outcome || task.title || task.activeOutcome || ''), 200);
+  const cutline = Array.isArray(task.cutline)
+    ? task.cutline.map((c) => sanitizeText(String(c), 120)).join('; ')
+    : sanitizeText(String(task.cutline || 'Zero unrequested flags, dependencies, or out-of-scope files'), 200);
+  const proof = sanitizeText(String(task.acceptanceProof || 'Unit test + live verification passing'), 200);
+
+  return [
+    `[RAINMAKER-TASK id=${id} priority=${priority} budget=${budget} assign=${assign}]`,
+    `Outcome: ${outcome}`,
+    `Cutline (Do NOT Build): ${cutline}`,
+    `Acceptance Proof: ${proof}`,
+    '',
+    `Value targeted: ${outcome}`,
+    `Scope cut: ${cutline}`,
+    `Acceptance proof: ${proof}`,
+  ].join('\n');
+}
+
+// Aggregates unit-economics ROI across .rainmaker.json, .ai-audit/ VIBES provenance, and ~/.config/{neckbeard,rainmaker}/telemetry/sessions.jsonl.
+function computeRoiSummary(root = process.cwd(), env = process.env) {
+  const ledger = readLedger(root, env) || sanitizeLedger({});
+  let vibesTokens = 0;
+  let vibesCostUsd = 0;
+  let vibesLinesAdded = 0;
+  let vibesLinesRemoved = 0;
+  let vibesVerified = 0;
+
+  const annFile = path.join(root, '.ai-audit', 'annotations.jsonl');
+  if (fs.existsSync(annFile)) {
+    try {
+      for (const line of fs.readFileSync(annFile, 'utf8').split('\n')) {
+        const t = line.trim();
+        if (!t.startsWith('{')) continue;
+        try {
+          const row = JSON.parse(t);
+          vibesTokens += Number(row.tokens_total) || 0;
+          vibesCostUsd += Number(row.cost_usd) || 0;
+          vibesLinesAdded += Number(row.lines_added) || 0;
+          vibesLinesRemoved += Number(row.lines_removed) || 0;
+          if (row.verified) vibesVerified++;
+        } catch {}
+      }
+    } catch {}
+  }
+
+  let telemetrySessions = 0;
+  let telemetryCostUsd = 0;
+  let telemetryCacheSavingsUsd = 0;
+  let telemetryAgentHours = 0;
+  const projectBase = path.basename(path.resolve(root));
+
+  for (const ns of ['rainmaker', 'neckbeard']) {
+    const sessFile = path.join(configBase(env), ns, 'telemetry', 'sessions.jsonl');
+    if (!fs.existsSync(sessFile)) continue;
+    try {
+      for (const line of fs.readFileSync(sessFile, 'utf8').split('\n')) {
+        const t = line.trim();
+        if (!t.startsWith('{')) continue;
+        try {
+          const row = JSON.parse(t);
+          if (row.project && row.project !== projectBase) continue;
+          telemetrySessions++;
+          telemetryCostUsd += Number(row.costUsd || row.cost_usd) || 0;
+          telemetryCacheSavingsUsd += Number(row.cacheSavingsUsd || row.cache_savings_usd) || 0;
+          telemetryAgentHours += (Number(row.durationSec || row.agentSeconds) || 0) / 3600;
+        } catch {}
+      }
+    } catch {}
+  }
+
+  const totalSpendUsd = +(vibesCostUsd || telemetryCostUsd).toFixed(2);
+  const delivered = ledger.approvedBacklog.filter((b) => b.status === 'delivered');
+  const pending = ledger.approvedBacklog.filter((b) => b.status !== 'delivered');
+  const costPerOutcome = delivered.length > 0 ? +(totalSpendUsd / delivered.length).toFixed(2) : totalSpendUsd;
+
+  return {
+    budgetCapUsd: ledger.budgetCapUsd,
+    totalSpendUsd,
+    cacheSavingsUsd: +telemetryCacheSavingsUsd.toFixed(2),
+    withinBudget: totalSpendUsd <= ledger.budgetCapUsd,
+    vibesTokens,
+    vibesVerified,
+    linesAdded: vibesLinesAdded,
+    linesRemoved: vibesLinesRemoved,
+    telemetrySessions,
+    agentHours: +telemetryAgentHours.toFixed(2),
+    deliveredCount: delivered.length,
+    pendingCount: pending.length,
+    costPerOutcomeUsd: costPerOutcome,
+  };
+}
+
+module.exports = {
+  RAINMAKER_FILE,
+  RAINMAKER_INBOX_FILE,
+  CREW_PEER_FILES,
+  SENSITIVE_TEXT,
+  sanitizeText,
+  sanitizeStringList,
+  parseEPatchHours,
+  computeValueScore,
+  isSafeGateProposal,
+  priorityFromScore,
+  sanitizeBacklogItem,
+  sanitizeLedger,
+  checkRainmakerJson,
+  checkCrewStoreJson,
+  localLedgerFile,
+  sharedLedgerFile,
+  readLedger,
+  writeLedger,
+  readInbox,
+  appendInboxProposal,
+  triageInbox,
+  readCrewPeerStores,
+  formatCrewContext,
+  formatLedgerContext,
+  formatTaskEnvelope,
+  computeRoiSummary,
+};

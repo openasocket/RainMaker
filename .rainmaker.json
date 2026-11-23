@@ -1,0 +1,30 @@
+{
+  "shared": true,
+  "persona": "valentina",
+  "northStar": "Smallest scope that delivers measurable user and business value across all 8 AI coding harnesses with verified token ROI",
+  "activeOutcome": "Ship RainMaker v0.1.0 8-harness plugin, Value Val persona, 5 skills, .rainmaker.json ledger guard, and shared Crew inbox triage",
+  "targetSegment": "Product-minded engineers, tech leads, founders, and multi-agent AI dev teams",
+  "cutline": [
+    "No external npm runtime dependencies or network calls in hooks",
+    "No cloud SaaS account or external telemetry upload",
+    "No speculative multi-file abstractions outside SPEC.md target layout"
+  ],
+  "budgetCapUsd": 15.0,
+  "approvedBacklog": [
+    {
+      "id": "VAL-01",
+      "title": "Build 8-harness RainMaker plugin, Value Val skills, PreToolUse ledger guard, and .rainmaker-inbox.jsonl triage engine",
+      "userImpact": 10,
+      "urgency": 10,
+      "ePatchHours": 0.5,
+      "valueScore": 200.0,
+      "priority": "P1",
+      "assignedTo": ["propellerhead", "neckbeard", "hipster", "edgelord"],
+      "acceptanceProof": "node --test test/*.test.js passes 100% with parity and censorship gates verified",
+      "status": "delivered"
+    }
+  ],
+  "valueLearnings": [
+    "Single-owner .rainmaker.json + append-only .rainmaker-inbox.jsonl eliminates multi-agent write races while keeping Value Val as sole backlog gatekeeper"
+  ]
+}

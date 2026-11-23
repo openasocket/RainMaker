@@ -1,0 +1,27 @@
+'use strict';
+// SubagentStart: session context never reaches spawned child subagents automatically,
+// so hand them the active RainMaker (Value Val) ruleset, activeOutcome, and explicit scope cutline
+// so worker subagents never build features below the cutline.
+// RAINMAKER_SUBAGENTS=0 turns this off.
+
+const { readInput, readLevel, defaultPersona, emitContext, rules } = require('./lib');
+const { readLedger, formatLedgerContext } = require('./ledger');
+
+(async () => {
+  if (process.env.RAINMAKER_SUBAGENTS === '0') return;
+  const input = await readInput();
+  const level = readLevel(input.session_id);
+  if (level === 'off') return;
+
+  const cwd = input.cwd || process.cwd();
+  const cfg = readLedger(cwd);
+  const persona = (cfg && cfg.persona) || defaultPersona();
+  let text = rules(level, persona);
+
+  try {
+    const ctx = formatLedgerContext(cwd);
+    if (ctx) text += '\n\n' + ctx;
+  } catch { /* best-effort */ }
+
+  emitContext('SubagentStart', text);
+})().finally(() => setTimeout(() => process.exit(0), 0));

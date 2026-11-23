@@ -1,0 +1,16 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "rainmaker",
+  "description": "The smallest scope that delivers measurable user and business value, cuts 80% of speculative ceremony, and holds engineering spend accountable to verified outcomes.",
+  "owner": {
+    "name": "rainmaker contributors"
+  },
+  "plugins": [
+    {
+      "name": "rainmaker",
+      "description": "The smallest scope that delivers measurable user and business value, cuts 80% of speculative ceremony, and holds engineering spend accountable to verified outcomes.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}

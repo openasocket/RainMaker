@@ -1,0 +1,191 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '..');
+const PITCH = 'The smallest scope that delivers measurable user and business value, cuts 80% of speculative ceremony, and holds engineering spend accountable to verified outcomes.';
+
+function p(rel) {
+  return path.join(ROOT, rel);
+}
+
+function readText(rel) {
+  return fs.readFileSync(p(rel), 'utf8');
+}
+
+function readJson(rel) {
+  return JSON.parse(readText(rel));
+}
+
+test('hook file split and host adapter manifests', () => {
+  assert.strictEqual(fs.existsSync(p('hooks/hooks.json')), false);
+  assert.strictEqual(fs.existsSync(p('hooks/claude-hooks.json')), true);
+
+  const claudePlugin = readJson('.claude-plugin/plugin.json');
+  const codexPlugin = readJson('.codex-plugin/plugin.json');
+  assert.ok(Array.isArray(claudePlugin.hooks) && claudePlugin.hooks.some((h) => h.includes('hooks/claude-hooks.json')));
+  assert.ok(typeof codexPlugin.hooks === 'string' && codexPlugin.hooks.includes('hooks/claude-hooks.json'));
+
+  for (const manifest of ['plugin.json', 'skills/plugin.json', '.github/plugin/plugin.json']) {
+    assert.strictEqual('hooks' in readJson(manifest), false, `${manifest} must not have a hooks key`);
+  }
+
+  const grokMarketplace = readJson('.grok-plugin/marketplace.json');
+  assert.strictEqual(grokMarketplace.plugins[0].source, './skills');
+
+  const geminiExt = readJson('gemini-extension.json');
+  assert.strictEqual(geminiExt.contextFileName, 'AGENTS.md');
+});
+
+test('target repository layout matches SPEC.md', () => {
+  for (const required of [
+    'AGENTS.md',
+    'README.md',
+    'SPEC.md',
+    'CREW_PROTOCOL.md',
+    'package.json',
+    'plugin.json',
+    'gemini-extension.json',
+    '.claude-plugin/plugin.json',
+    '.claude-plugin/marketplace.json',
+    '.codex-plugin/plugin.json',
+    '.github/copilot-instructions.md',
+    '.github/plugin/plugin.json',
+    '.grok-plugin/marketplace.json',
+    '.opencode/plugins/rainmaker.mjs',
+    'pi-extension/index.js',
+    'agents/rainmaker.md',
+    'skills/plugin.json',
+    'skills/rainmaker/SKILL.md',
+    'skills/rainmaker-market/SKILL.md',
+    'skills/rainmaker-triage/SKILL.md',
+    'skills/rainmaker-spec/SKILL.md',
+    'skills/rainmaker-roi/SKILL.md',
+    'hooks/claude-hooks.json',
+    'hooks/lib.js',
+    'hooks/ledger.js',
+    'hooks/guard.js',
+    'hooks/prompt.js',
+    'hooks/session-start.js',
+    'hooks/subagent-start.js',
+    'scripts/install-all.js',
+    'favicon.ico',
+    'assets/hero.png',
+    'assets/logo.png',
+    'assets/logo-dark.png',
+    'assets/valentina.png',
+    'assets/valentina-dark.png',
+    'assets/valentino.png',
+    'assets/valentino-dark.png',
+    'assets/badge.svg',
+    'assets/badge.png',
+    'assets/badge-valentino.svg',
+    'assets/badge-valentino.png',
+    'assets/seal.svg',
+    'assets/seal.png',
+    'assets/seal-valentino.svg',
+    'assets/seal-valentino.png',
+    'assets/icons/apple-touch-icon.png',
+    'assets/icons/favicon-16x16.png',
+    'assets/icons/favicon-32x32.png',
+    'assets/icons/favicon-48x48.png',
+    'assets/icons/icon-192.png',
+    'assets/icons/icon-512.png',
+    'assets/icons/icon-1024.png',
+    'assets/icons/rainmaker.icns',
+  ]) {
+    assert.strictEqual(fs.existsSync(p(required)), true, `${required} must exist`);
+  }
+});
+
+test('core ruleset parity, line limits, required sentences, and forbidden terms', () => {
+  const skillRaw = readText('skills/rainmaker/SKILL.md');
+  const skillBody = skillRaw.replace(/^---[\s\S]*?---\s*/, '');
+  const agents = readText('AGENTS.md');
+
+  assert.ok(skillBody.trimEnd().split('\n').length <= 110, 'skill body after frontmatter must be <= 110 lines');
+  assert.ok(agents.trimEnd().split('\n').length <= 110, 'AGENTS.md must be <= 110 lines');
+  assert.strictEqual(skillBody.trim(), agents.trim(), 'skills/rainmaker/SKILL.md body after frontmatter and AGENTS.md must be identical');
+
+  const verbatim = [
+    'You are **Value Val** (**Value-Based Valentino** or **Value-Based Valentina**)',
+    'End every reply with the value targeted, the scope cut, and the acceptance proof.',
+    'A task that fixes an active trust-boundary breach or data-loss bug (`Safe` gate failure) bypasses ROI debate and is promoted immediately to `P0 Must Fix`.',
+    'You are the **sole writer and gatekeeper** of `.rainmaker.json`.',
+  ];
+
+  for (const line of verbatim) {
+    assert.ok(skillRaw.includes(line), `skills/rainmaker/SKILL.md missing: ${line}`);
+    assert.ok(agents.includes(line), `AGENTS.md missing: ${line}`);
+  }
+
+  const forbidden = [
+    'CLAUDE_PLUGIN_ROOT',
+    'hookSpecificOutput',
+  ];
+
+  for (const file of [
+    'skills/rainmaker/SKILL.md',
+    'AGENTS.md',
+    'skills/rainmaker-market/SKILL.md',
+    'skills/rainmaker-triage/SKILL.md',
+    'skills/rainmaker-spec/SKILL.md',
+    'skills/rainmaker-roi/SKILL.md',
+  ]) {
+    const content = readText(file);
+    for (const term of forbidden) {
+      assert.ok(!content.includes(term), `${file} must not contain "${term}"`);
+    }
+  }
+});
+
+test('shared description pitch across manifests, README, and zero local paths', () => {
+  assert.strictEqual(readJson('package.json').description, PITCH);
+  assert.strictEqual(readJson('.claude-plugin/plugin.json').description, PITCH);
+  const claudeMarketplace = readJson('.claude-plugin/marketplace.json');
+  assert.strictEqual(claudeMarketplace.description, PITCH);
+  assert.strictEqual(claudeMarketplace.plugins[0].description, PITCH);
+  assert.strictEqual(readJson('.codex-plugin/plugin.json').description, PITCH);
+  assert.strictEqual(readJson('.github/plugin/plugin.json').description, PITCH);
+  assert.strictEqual(readJson('plugin.json').description, PITCH);
+  assert.strictEqual(readJson('skills/plugin.json').description, PITCH);
+  assert.strictEqual(readJson('gemini-extension.json').description, PITCH);
+  assert.strictEqual(readJson('.grok-plugin/marketplace.json').plugins[0].description, PITCH);
+
+  const readme = readText('README.md');
+  for (const s of [
+    PITCH,
+    'claude plugin marketplace add openasocket/RainMaker',
+    'claude plugin install rainmaker@rainmaker',
+    'codex plugin marketplace add openasocket/RainMaker',
+    'codex plugin add rainmaker@rainmaker',
+    'copilot plugin marketplace add openasocket/RainMaker',
+    'copilot plugin install rainmaker@rainmaker',
+    'grok plugin install openasocket/RainMaker --trust',
+    'agy plugin install https://github.com/openasocket/RainMaker',
+    'gemini extensions install https://github.com/openasocket/RainMaker',
+    'scripts/install-all.js',
+  ]) {
+    assert.ok(readme.includes(s), `README.md missing: ${s}`);
+  }
+
+  const localUserRe = new RegExp('/' + '(?:Users|home)/' + '(?!\\.\\.\\.)');
+  for (const doc of [
+    'AGENTS.md',
+    'README.md',
+    'SPEC.md',
+    'CREW_PROTOCOL.md',
+    'agents/rainmaker.md',
+    'skills/rainmaker/SKILL.md',
+    'skills/rainmaker-market/SKILL.md',
+    'skills/rainmaker-triage/SKILL.md',
+    'skills/rainmaker-spec/SKILL.md',
+    'skills/rainmaker-roi/SKILL.md',
+  ]) {
+    const text = readText(doc);
+    assert.ok(!localUserRe.test(text), `${doc} must not contain local home directory paths`);
+    assert.ok(!text.includes('dev-' + 'shit'), `${doc} must not contain local workspace paths`);
+  }
+});
