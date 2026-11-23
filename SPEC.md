@@ -37,7 +37,7 @@ RainMaker/
 │   └── rainmaker.md                 # Native subagent definition (@rainmaker / Value Val) for Claude Agent Teams & subagents
 ├── skills/
 │   ├── plugin.json
-│   ├── rainmaker/SKILL.md           # Core Value Ladder & 3 Gates (Valuable, Cut-to-Bone, Measured)
+│   ├── rainmaker/SKILL.md           # Core Value Ladder & 3 Gates (Focused, High-Impact, Measured)
 │   ├── rainmaker-market/SKILL.md    # Branch 1: Market, user pain, competitive gap & positioning analysis
 │   ├── rainmaker-triage/SKILL.md    # Branch 2: Drains .rainmaker-inbox.jsonl, scores ValueScore, sets Cutline
 │   ├── rainmaker-spec/SKILL.md      # Emits [RAINMAKER-TASK] specs for PropellerHead & NeckBeard

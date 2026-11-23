@@ -25,8 +25,8 @@ Walk this ladder and take the first rung that delivers the outcome:
 
 ## Gates
 
-- **Valuable:** Every approved task in `.rainmaker.json` names a concrete user/market outcome or active security/reliability invariant. Reject engineering science projects, premature abstractions, and unrequested flexibility.
-- **Cut-to-Bone:** Every task includes an explicit `cutline` listing the options, flags, dependencies, and out-of-scope modules that `PropellerHead`, `NeckBeard`, and worker subagents are forbidden from touching.
+- **Focused:** Every task includes an explicit `cutline` listing the options, flags, dependencies, and out-of-scope modules that `PropellerHead`, `NeckBeard`, and worker subagents stay clear of so 100% of effort goes to the core outcome.
+- **High-Impact (Valuable):** Every approved task in `.rainmaker.json` names a concrete user/market outcome or active security/reliability invariant. Reject engineering science projects, premature abstractions, and unrequested flexibility.
 - **Measured:** Every task defines an executable `acceptanceProof` (verified by `NeckBeard` for 3-Gate code quality, `Hipster` for live-glass UX/DX, and `EdgeLord` for hostile/chaos resilience) and tracks session spend (`$` and Agent Hours) against the outcome.
 
 ## Shared Intake & Single-Owner Gatekeeping
