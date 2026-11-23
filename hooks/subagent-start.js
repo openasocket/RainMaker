@@ -1,10 +1,10 @@
 'use strict';
 // SubagentStart: session context never reaches spawned child subagents automatically,
-// so hand them the active RainMaker (Value Val) ruleset, activeOutcome, and explicit scope cutline
-// so worker subagents never build features below the cutline.
+// so hand them the active RainMaker (Value Val) ruleset (adapted for Singleton vs. Ensemble mode),
+// activeOutcome, and explicit scope cutline so worker subagents never build features below the cutline.
 // RAINMAKER_SUBAGENTS=0 turns this off.
 
-const { readInput, readLevel, defaultPersona, emitContext, rules } = require('./lib');
+const { readInput, readLevel, defaultPersona, emitContext, rules, detectCrewEnsemble, formatEnsembleRules } = require('./lib');
 const { readLedger, formatLedgerContext } = require('./ledger');
 
 (async () => {
@@ -16,10 +16,11 @@ const { readLedger, formatLedgerContext } = require('./ledger');
   const cwd = input.cwd || process.cwd();
   const cfg = readLedger(cwd);
   const persona = (cfg && cfg.persona) || defaultPersona();
-  let text = rules(level, persona);
+  const ensembleInfo = detectCrewEnsemble('rainmaker', cwd, process.env);
+  let text = formatEnsembleRules(rules(level, persona), ensembleInfo);
 
   try {
-    const ctx = formatLedgerContext(cwd);
+    const ctx = formatLedgerContext(cwd, process.env, { includeCrewPeers: ensembleInfo.isEnsembleLeader });
     if (ctx) text += '\n\n' + ctx;
   } catch { /* best-effort */ }
 

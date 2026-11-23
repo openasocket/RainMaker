@@ -15,6 +15,8 @@ const {
   defaultPersona,
   readGuardStats,
   rules,
+  detectCrewEnsemble,
+  formatEnsembleRules,
 } = require('../hooks/lib.js');
 const {
   readLedger,
@@ -208,9 +210,10 @@ export default function registerRainmakerPi(host) {
     const cwd = process.cwd();
     const cfg = readLedger(cwd);
     const persona = (cfg && cfg.persona) || defaultPersona();
-    const parts = [rules(activeLevel, persona)];
+    const ensembleInfo = detectCrewEnsemble('rainmaker', cwd, process.env);
+    const parts = [formatEnsembleRules(rules(activeLevel, persona), ensembleInfo)];
     try {
-      const ledgerCtx = formatLedgerContext(cwd);
+      const ledgerCtx = formatLedgerContext(cwd, process.env, { includeCrewPeers: ensembleInfo.isEnsembleLeader });
       if (ledgerCtx) parts.push(ledgerCtx);
     } catch {}
     const bundle = parts.join('\n\n');
