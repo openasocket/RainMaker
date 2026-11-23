@@ -504,7 +504,7 @@ function formatCrewContext(root = process.cwd()) {
   return parts.length > 0 ? `Crew Peers [active] ${parts.join(' | ')}` : '';
 }
 
-function formatLedgerContext(root = process.cwd(), env = process.env) {
+function formatLedgerContext(root = process.cwd(), env = process.env, options = {}) {
   const cfg = readLedger(root, env);
   const { inboxPending } = readCrewPeerStores(root);
   const lines = [];
@@ -533,8 +533,10 @@ function formatLedgerContext(root = process.cwd(), env = process.env) {
     lines.push(`Shared Crew Inbox (.rainmaker-inbox.jsonl): ${inboxPending} pending proposal(s) awaiting /rainmaker-triage`);
   }
 
-  const crewLine = formatCrewContext(root);
-  if (crewLine) lines.push(crewLine);
+  if (options.includeCrewPeers !== false) {
+    const crewLine = formatCrewContext(root);
+    if (crewLine) lines.push(crewLine);
+  }
 
   return lines.join('\n').slice(0, CONTEXT_BUDGET);
 }

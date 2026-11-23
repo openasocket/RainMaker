@@ -351,3 +351,122 @@ test('Pi/Oh My Pi extension, OpenCode/Kilo adapter, and multi-harness installer 
   assert.ok(Array.isArray(dryReport.results) && dryReport.results.length >= 7);
   assert.match(installer.formatSyncReport(dryReport), /RainMaker Multi-Harness Installer & Updater/);
 });
+
+test('Smart Singleton vs. Multi-Peer Ensemble Coexistence in SessionStart and SubagentStart', () => {
+  const { detectCrewEnsemble, formatEnsembleRules } = require('../hooks/ensemble');
+  const { rules } = require('../hooks/lib');
+
+  // 1. Singleton mode (clean HOME + no peer stores in cwd)
+  const soloHome = tmpDir();
+  const soloCwd = tmpDir();
+  const soloEnv = { ...process.env, HOME: soloHome, USERPROFILE: soloHome, RAINMAKER_STATE_DIR: tmpDir(), XDG_CONFIG_HOME: tmpDir() };
+  delete soloEnv.CREW_SOLO_PERSONA;
+
+  const soloInfo = detectCrewEnsemble('rainmaker', soloCwd, soloEnv);
+  assert.strictEqual(soloInfo.isEnsemble, false);
+  assert.strictEqual(soloInfo.isEnsembleLeader, true);
+  assert.deepStrictEqual(soloInfo.installedPeers, ['rainmaker']);
+
+  const soloStart = run('session-start.js', { session_id: 'SOLO-1', source: 'startup', cwd: soloCwd }, soloEnv).hookSpecificOutput.additionalContext;
+  assert.ok(soloStart.includes('End every reply with the value targeted, the scope cut, and the acceptance proof.'));
+  assert.ok(!soloStart.includes('[5-Character Crew Ensemble Active:'));
+
+  const soloSub = run('subagent-start.js', { session_id: 'SOLO-1', cwd: soloCwd }, soloEnv).hookSpecificOutput.additionalContext;
+  assert.ok(soloSub.includes('End every reply with the value targeted, the scope cut, and the acceptance proof.'));
+
+  // 2. Multi-Peer Ensemble mode (2+ Crew plugins installed on harness + sibling store in cwd)
+  const ensHome = tmpDir();
+  const ensCwd = tmpDir();
+  fs.mkdirSync(path.join(ensHome, '.claude', 'plugins', 'marketplaces', 'neckbeard'), { recursive: true });
+  fs.mkdirSync(path.join(ensHome, '.codex', 'plugins', 'cache', 'propellerhead'), { recursive: true });
+  fs.writeFileSync(path.join(ensCwd, '.neckbeard.json'), JSON.stringify({ shared: true, load: '200 rps' }));
+  const ensEnv = { ...process.env, HOME: ensHome, USERPROFILE: ensHome, RAINMAKER_STATE_DIR: tmpDir(), XDG_CONFIG_HOME: tmpDir() };
+  delete ensEnv.CREW_SOLO_PERSONA;
+
+  const ensInfo = detectCrewEnsemble('rainmaker', ensCwd, ensEnv);
+  assert.strictEqual(ensInfo.isEnsemble, true);
+  assert.strictEqual(ensInfo.isEnsembleLeader, true);
+  assert.deepStrictEqual(ensInfo.installedPeers, ['rainmaker', 'propellerhead', 'neckbeard']);
+
+  const ensStart = run('session-start.js', { session_id: 'ENS-1', source: 'startup', cwd: ensCwd }, ensEnv).hookSpecificOutput.additionalContext;
+  assert.ok(ensStart.includes('[5-Character Crew Ensemble Active: rainmaker -> propellerhead -> neckbeard]'));
+  assert.ok(ensStart.includes('When acting as the lead specialist for this domain (or when invoked directly via its slash command / subagent), end your reply with the value targeted, the scope cut, and the acceptance proof.'));
+  assert.ok(!ensStart.includes('End every reply with the value targeted'));
+  assert.ok(ensStart.includes('Crew Peers [active]'));
+
+  const ensSub = run('subagent-start.js', { session_id: 'ENS-1', cwd: ensCwd }, ensEnv).hookSpecificOutput.additionalContext;
+  assert.ok(ensSub.includes('When acting as the lead specialist for this domain'));
+
+  // 3. Non-leader ensemble helper check: no duplicate Ensemble header and no Crew Peers [active] summary
+  const nonLeaderRules = formatEnsembleRules(rules('full', 'valentina'), {
+    selfId: 'neckbeard',
+    installedPeers: ['rainmaker', 'neckbeard'],
+    isEnsemble: true,
+    isEnsembleLeader: false,
+    leaderId: 'rainmaker',
+  });
+  assert.ok(!nonLeaderRules.includes('[5-Character Crew Ensemble Active:'));
+  assert.ok(nonLeaderRules.includes('When acting as the lead specialist for this domain'));
+  const suppressedLedger = formatLedgerContext(ensCwd, ensEnv, { includeCrewPeers: false });
+  assert.ok(!suppressedLedger.includes('Crew Peers [active]'));
+
+  // 4. CREW_SOLO_PERSONA=rainmaker forces singleton mode even when sibling Crew plugins exist
+  const forcedSoloEnv = { ...ensEnv, CREW_SOLO_PERSONA: 'rainmaker' };
+  const forcedSoloStart = run('session-start.js', { session_id: 'SOLO-2', source: 'startup', cwd: ensCwd }, forcedSoloEnv).hookSpecificOutput.additionalContext;
+  assert.ok(forcedSoloStart.includes('End every reply with the value targeted, the scope cut, and the acceptance proof.'));
+  assert.ok(!forcedSoloStart.includes('[5-Character Crew Ensemble Active:'));
+});
+
+test('multi-harness installer coexistence: Claude known_marketplaces + extraKnownMarketplaces, Codex config.toml, Grok mergeGrokEnabledPluginsToml', () => {
+  const installer = require('../scripts/install-all');
+  const fakeHome = tmpDir();
+
+  // Seed Claude Code, Codex, and Grok config directories with existing sibling Crew plugins
+  fs.mkdirSync(path.join(fakeHome, '.claude', 'plugins'), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'neckbeard@neckbeard': true } }));
+  fs.writeFileSync(path.join(fakeHome, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: {} }));
+
+  fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, '.codex', 'config.toml'), '[marketplaces.neckbeard]\nsource_type = "git"\n');
+
+  fs.mkdirSync(path.join(fakeHome, '.grok', 'installed-plugins'), { recursive: true });
+  fs.writeFileSync(
+    path.join(fakeHome, '.grok', 'config.toml'),
+    '[plugins]\nenabled = ["neckbeard"]\nenabled = ["propellerhead"]\n'
+  );
+
+  // Verify mergeGrokEnabledPluginsToml collapses duplicate arrays cleanly
+  const mergedSample = installer.mergeGrokEnabledPluginsToml(
+    '[plugins]\nenabled = ["neckbeard"]\nenabled = ["propellerhead"]\n[other]\nk = 1\n',
+    'rainmaker'
+  );
+  assert.strictEqual(mergedSample.match(/^enabled\s*=/gm).length, 1);
+  assert.ok(mergedSample.includes('"neckbeard"') && mergedSample.includes('"propellerhead"') && mergedSample.includes('"rainmaker"'));
+
+  const report = installer.syncAllHarnesses({
+    dryRun: false,
+    env: { HOME: fakeHome, USERPROFILE: fakeHome, PATH: '' },
+  });
+  assert.ok(report.results.find((r) => r.harness === 'Claude Code').detected);
+
+  // Verify Claude Code files
+  const knownMp = JSON.parse(fs.readFileSync(path.join(fakeHome, '.claude', 'plugins', 'known_marketplaces.json'), 'utf8'));
+  assert.strictEqual(knownMp.rainmaker.source.repo, 'openasocket/RainMaker');
+  const claudeSettings = JSON.parse(fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8'));
+  assert.strictEqual(claudeSettings.enabledPlugins['rainmaker@rainmaker'], true);
+  assert.strictEqual(claudeSettings.enabledPlugins['neckbeard@neckbeard'], true);
+  assert.strictEqual(claudeSettings.extraKnownMarketplaces.rainmaker.source.repo, 'openasocket/RainMaker');
+
+  // Verify Codex config.toml
+  const codexToml = fs.readFileSync(path.join(fakeHome, '.codex', 'config.toml'), 'utf8');
+  assert.ok(codexToml.includes('[marketplaces.rainmaker]'));
+  assert.ok(codexToml.includes('[plugins."rainmaker@rainmaker"]'));
+  assert.ok(codexToml.includes('enabled = true'));
+
+  // Verify Grok config.toml & registry.json
+  const grokToml = fs.readFileSync(path.join(fakeHome, '.grok', 'config.toml'), 'utf8');
+  assert.strictEqual(grokToml.match(/^enabled\s*=/gm).length, 1);
+  assert.ok(grokToml.includes('"rainmaker"') && grokToml.includes('"neckbeard"') && grokToml.includes('"propellerhead"'));
+  const grokReg = JSON.parse(fs.readFileSync(path.join(fakeHome, '.grok', 'installed-plugins', 'registry.json'), 'utf8'));
+  assert.ok(grokReg.repos['rainmaker-local'] && grokReg.repos['rainmaker-local'].plugins.rainmaker);
+});

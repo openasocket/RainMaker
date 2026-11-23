@@ -1,9 +1,9 @@
 'use strict';
 // SessionStart: load the RainMaker (Value Val) ruleset for this session's level and active persona,
-// inject the persisted .rainmaker.json value ledger (northStar, activeOutcome, cutline, backlog),
-// pending .rainmaker-inbox.jsonl proposal count, and active 5-Character Crew peer summary.
+// adapt rules cleanly for Singleton vs. Multi-Peer Ensemble mode, inject the persisted .rainmaker.json
+// value ledger, pending .rainmaker-inbox.jsonl count, and emit Crew Peers summary only when Ensemble Leader.
 
-const { readInput, readLevel, writeLevel, defaultPersona, emitContext, rules } = require('./lib');
+const { readInput, readLevel, writeLevel, defaultPersona, emitContext, rules, detectCrewEnsemble, formatEnsembleRules } = require('./lib');
 const { readLedger, formatLedgerContext } = require('./ledger');
 
 (async () => {
@@ -15,10 +15,11 @@ const { readLedger, formatLedgerContext } = require('./ledger');
   const cwd = input.cwd || process.cwd();
   const cfg = readLedger(cwd);
   const persona = (cfg && cfg.persona) || defaultPersona();
-  let text = rules(level, persona);
+  const ensembleInfo = detectCrewEnsemble('rainmaker', cwd, process.env);
+  let text = formatEnsembleRules(rules(level, persona), ensembleInfo);
 
   try {
-    const ctx = formatLedgerContext(cwd);
+    const ctx = formatLedgerContext(cwd, process.env, { includeCrewPeers: ensembleInfo.isEnsembleLeader });
     if (ctx) text += '\n\n' + ctx;
   } catch { /* best-effort */ }
 

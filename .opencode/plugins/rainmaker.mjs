@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const pluginDir = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
-const { defaultLevel, defaultPersona, normalizeLevel, rules } = require('../../hooks/lib.js');
+const { defaultLevel, defaultPersona, normalizeLevel, rules, detectCrewEnsemble, formatEnsembleRules } = require('../../hooks/lib.js');
 const { handleSubcommand, parseCommand } = require('../../hooks/prompt.js');
 const { readLedger, formatLedgerContext } = require('../../hooks/ledger.js');
 
@@ -19,9 +19,10 @@ function assembleContextPayload(workspaceRoot = process.cwd()) {
   if (!sessionLevel || sessionLevel === 'off') return '';
   const cfg = readLedger(workspaceRoot);
   const persona = (cfg && cfg.persona) || defaultPersona();
-  const blocks = [rules(sessionLevel, persona)];
+  const ensembleInfo = detectCrewEnsemble('rainmaker', workspaceRoot, process.env);
+  const blocks = [formatEnsembleRules(rules(sessionLevel, persona), ensembleInfo)];
   try {
-    const ledgerBlock = formatLedgerContext(workspaceRoot);
+    const ledgerBlock = formatLedgerContext(workspaceRoot, process.env, { includeCrewPeers: ensembleInfo.isEnsembleLeader });
     if (ledgerBlock) blocks.push(ledgerBlock);
   } catch {}
   return blocks.join('\n\n');

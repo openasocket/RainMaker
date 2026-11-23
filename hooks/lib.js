@@ -169,6 +169,7 @@ function emitDeny(reason) {
   }));
 }
 
+const { detectCrewEnsemble, formatEnsembleRules } = require('./ensemble');
 const SKILL = path.join(__dirname, '..', 'skills', 'rainmaker', 'SKILL.md');
 
 // The ruleset is the rainmaker skill body, so /rainmaker and the hooks never drift apart.
@@ -205,4 +206,6 @@ module.exports = {
   emitContext,
   emitDeny,
   rules,
+  detectCrewEnsemble,
+  formatEnsembleRules,
 };

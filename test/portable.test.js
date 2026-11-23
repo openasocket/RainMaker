@@ -64,6 +64,7 @@ test('target repository layout matches SPEC.md', () => {
     'skills/rainmaker-spec/SKILL.md',
     'skills/rainmaker-roi/SKILL.md',
     'hooks/claude-hooks.json',
+    'hooks/ensemble.js',
     'hooks/lib.js',
     'hooks/ledger.js',
     'hooks/guard.js',
