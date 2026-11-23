@@ -267,43 +267,35 @@ def main():
     c_white.save(ASSETS / "hero.png")
     c_sticker.save(ASSETS / "hero-dark.png")
 
-    # Valentina Badges (Daylight & After-Hours Dark)
-    badge_c_light = build_badge_png(c_sticker, dark=False)
-    badge_c_light.save(ASSETS / "badge.png")
-    (ASSETS / "badge.svg").write_text(wrap_svg_with_png(badge_c_light, 456, 28, svg_title, svg_aria), encoding="utf-8")
-
+    # Valentina Badges (Default = After-Hours Boardroom Dark)
     badge_c_dark = build_badge_png(c_sticker, dark=True)
+    badge_c_dark.save(ASSETS / "badge.png")
     badge_c_dark.save(ASSETS / "badge-dark.png")
+    (ASSETS / "badge.svg").write_text(wrap_svg_with_png(badge_c_dark, 456, 28, svg_title, svg_aria), encoding="utf-8")
     (ASSETS / "badge-dark.svg").write_text(wrap_svg_with_png(badge_c_dark, 456, 28, svg_title, svg_aria), encoding="utf-8")
 
-    # Valentino Badges (Daylight & After-Hours Dark)
-    badge_a_light = build_badge_png(a_sticker, dark=False)
-    badge_a_light.save(ASSETS / "badge-valentino.png")
-    (ASSETS / "badge-valentino.svg").write_text(wrap_svg_with_png(badge_a_light, 456, 28, svg_title, svg_aria), encoding="utf-8")
-
+    # Valentino Badges (Default = After-Hours Boardroom Dark)
     badge_a_dark = build_badge_png(a_sticker, dark=True)
+    badge_a_dark.save(ASSETS / "badge-valentino.png")
     badge_a_dark.save(ASSETS / "badge-valentino-dark.png")
+    (ASSETS / "badge-valentino.svg").write_text(wrap_svg_with_png(badge_a_dark, 456, 28, svg_title, svg_aria), encoding="utf-8")
     (ASSETS / "badge-valentino-dark.svg").write_text(wrap_svg_with_png(badge_a_dark, 456, 28, svg_title, svg_aria), encoding="utf-8")
 
-    # Valentina Seals (Daylight & After-Hours Dark)
-    seal_c_light = build_seal_png(c_white, c_sticker, dark=False)
-    seal_c_light.save(ASSETS / "seal.png")
-    (ASSETS / "seal.svg").write_text(wrap_svg_with_png(seal_c_light, 380, 182, svg_title, svg_aria), encoding="utf-8")
-
+    # Valentina Seals (Default = After-Hours Boardroom Dark)
     seal_c_dark = build_seal_png(c_white, c_sticker, dark=True)
+    seal_c_dark.save(ASSETS / "seal.png")
     seal_c_dark.save(ASSETS / "seal-dark.png")
+    (ASSETS / "seal.svg").write_text(wrap_svg_with_png(seal_c_dark, 380, 182, svg_title, svg_aria), encoding="utf-8")
     (ASSETS / "seal-dark.svg").write_text(wrap_svg_with_png(seal_c_dark, 380, 182, svg_title, svg_aria), encoding="utf-8")
 
-    # Valentino Seals (Daylight & After-Hours Dark)
-    seal_a_light = build_seal_png(a_white, a_sticker, dark=False)
-    seal_a_light.save(ASSETS / "seal-valentino.png")
-    (ASSETS / "seal-valentino.svg").write_text(wrap_svg_with_png(seal_a_light, 380, 182, svg_title, svg_aria), encoding="utf-8")
-
+    # Valentino Seals (Default = After-Hours Boardroom Dark)
     seal_a_dark = build_seal_png(a_white, a_sticker, dark=True)
+    seal_a_dark.save(ASSETS / "seal-valentino.png")
     seal_a_dark.save(ASSETS / "seal-valentino-dark.png")
+    (ASSETS / "seal-valentino.svg").write_text(wrap_svg_with_png(seal_a_dark, 380, 182, svg_title, svg_aria), encoding="utf-8")
     (ASSETS / "seal-valentino-dark.svg").write_text(wrap_svg_with_png(seal_a_dark, 380, 182, svg_title, svg_aria), encoding="utf-8")
 
-    print("Built Executive Daylight + After-Hours Boardroom Dark adaptive badges, seals, and hero assets.")
+    print("Promoted After-Hours Boardroom Dark as default badge and seal theme.")
 
 
 if __name__ == "__main__":
