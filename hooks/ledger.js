@@ -2,25 +2,26 @@
 // Single-owner Value Ledger (.rainmaker.json) & Shared Multi-Agent Intake Queue (.rainmaker-inbox.jsonl).
 // Implements deterministic ValueScore calculation, Safe-gate P0 promotion, inbox deduplication/triage,
 // strict censorship (no secrets, URLs, hostnames, IPs, emails, or absolute local paths),
-// 5-Character Crew peer discovery, and unit-economics ROI aggregation.
+// 13-Persona Crew Universe peer discovery, and unit-economics ROI aggregation.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createHash } = require('crypto');
 const { execFileSync } = require('child_process');
-const { normalizePersona, personaLabel, configBase } = require('./lib');
+const { normalizePersona, personaLabel, defaultPersona, configBase } = require('./lib');
+const { CREW_PIPELINE_ORDER, CREW_STORE_FILES } = require('./ensemble');
 
 const CONTEXT_BUDGET = Number(process.env.RAINMAKER_CONTEXT_CHARS || 1200);
 const RAINMAKER_FILE = '.rainmaker.json';
 const RAINMAKER_INBOX_FILE = '.rainmaker-inbox.jsonl';
 
-const CREW_PEER_FILES = {
-  neckbeard: '.neckbeard.json',
-  propellerhead: '.propellerhead.json',
-  hipster: '.hipster.json',
-  edgelord: '.edgelord.json',
-};
+const CREW_PEER_FILES = Object.freeze(
+  CREW_PIPELINE_ORDER.reduce((acc, id) => {
+    if (id !== 'rainmaker') acc[id] = CREW_STORE_FILES[id];
+    return acc;
+  }, {})
+);
 
 // Strictly censored patterns: URLs, IPv4, email addresses, internal hostnames, local absolute paths, and API tokens.
 const SENSITIVE_TEXT = /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b[\w-]+\.(?:internal|corp|local|lan|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|\/(?:Users|home|private|var\/folders)\/\S+|[A-Za-z]:\\\S+|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,})\b)/gi;
@@ -106,7 +107,7 @@ function sanitizeBacklogItem(item = {}, index = 0) {
   const newBridges = Math.max(0, Number(item.newBridges) || 0);
   const rawScore = computeValueScore({ userImpact, urgency, ePatchHours, newBridges, isSafeGateFailure: isSafe });
   const valueScore = rawScore === Infinity ? 9999 : rawScore;
-  const allowedCrew = ['propellerhead', 'neckbeard', 'hipster', 'edgelord', 'rainmaker'];
+  const allowedCrew = CREW_PIPELINE_ORDER;
   const assignedTo = Array.isArray(item.assignedTo)
     ? item.assignedTo.map((a) => String(a || '').toLowerCase()).filter((a) => allowedCrew.includes(a))
     : ['propellerhead', 'neckbeard', 'hipster', 'edgelord'];
@@ -127,8 +128,8 @@ function sanitizeBacklogItem(item = {}, index = 0) {
   };
 }
 
-function sanitizeLedger(cfg = {}) {
-  const persona = normalizePersona(cfg.persona) || 'valentino';
+function sanitizeLedger(cfg = {}, env = process.env) {
+  const persona = normalizePersona(cfg.persona) || defaultPersona(env);
   const budgetCapUsd = Math.max(0, +(Number(cfg.budgetCapUsd !== undefined ? cfg.budgetCapUsd : 25.0) || 25.0).toFixed(2));
   const approvedBacklog = Array.isArray(cfg.approvedBacklog)
     ? cfg.approvedBacklog
@@ -240,13 +241,13 @@ function readLedger(root = process.cwd(), env = process.env) {
   const sharedFile = sharedLedgerFile(root);
   try {
     if (fs.existsSync(localFile)) {
-      const localCfg = sanitizeLedger(JSON.parse(fs.readFileSync(localFile, 'utf8')));
+      const localCfg = sanitizeLedger(JSON.parse(fs.readFileSync(localFile, 'utf8')), env);
       if (localCfg.shared === false) return localCfg;
     }
   } catch { /* fall through */ }
   try {
     if (fs.existsSync(sharedFile)) {
-      return sanitizeLedger(JSON.parse(fs.readFileSync(sharedFile, 'utf8')));
+      return sanitizeLedger(JSON.parse(fs.readFileSync(sharedFile, 'utf8')), env);
     }
   } catch { /* fall through */ }
   return null;
@@ -255,7 +256,7 @@ function readLedger(root = process.cwd(), env = process.env) {
 function writeLedger(root = process.cwd(), patch = {}, env = process.env) {
   const existing = readLedger(root, env) || {
     shared: true,
-    persona: 'valentino',
+    persona: defaultPersona(env),
     northStar: '',
     activeOutcome: '',
     targetSegment: '',
@@ -275,7 +276,7 @@ function writeLedger(root = process.cwd(), patch = {}, env = process.env) {
     budgetCapUsd: patch.budgetCapUsd !== undefined ? patch.budgetCapUsd : existing.budgetCapUsd,
     approvedBacklog: patch.approvedBacklog !== undefined ? patch.approvedBacklog : existing.approvedBacklog,
     valueLearnings: patch.valueLearnings !== undefined ? patch.valueLearnings : existing.valueLearnings,
-  });
+  }, env);
 
   const localFile = localLedgerFile(root, env);
   const sharedFile = sharedLedgerFile(root);
@@ -410,7 +411,7 @@ function triageInbox(root = process.cwd(), options = {}) {
   if (options.persist) {
     const current = ledger || {
       shared: true,
-      persona: 'valentino',
+      persona: defaultPersona(options.env || process.env),
       northStar: '',
       activeOutcome: '',
       targetSegment: '',
@@ -456,7 +457,7 @@ function triageInbox(root = process.cwd(), options = {}) {
   return { ranked, promoted, deferred, ledger };
 }
 
-// Reads sibling 5-Character Crew stores (.neckbeard.json, .propellerhead.json, .hipster.json, .edgelord.json).
+// Reads sibling 13-Persona Crew Universe stores (.headhoncho.json, .propellerhead.json, .neckbeard.json, etc.).
 function readCrewPeerStores(root = process.cwd()) {
   const peers = {};
   for (const [key, relFile] of Object.entries(CREW_PEER_FILES)) {
@@ -475,6 +476,12 @@ function readCrewPeerStores(root = process.cwd()) {
 function formatCrewContext(root = process.cwd()) {
   const { peers } = readCrewPeerStores(root);
   const parts = [];
+  if (peers.headhoncho) {
+    const hh = peers.headhoncho;
+    const mode = sanitizeText(String(hh.mode || hh.posture || 'chief-of-staff'), 24);
+    const decisions = Array.isArray(hh.decisions) ? hh.decisions.length : (Number(hh.decisionCount) || 0);
+    parts.push(`HeadHoncho(Mike): mode=${mode} (${decisions} decisions)`);
+  }
   if (peers.neckbeard) {
     const nb = peers.neckbeard;
     const load = sanitizeText(String(nb.load || 'unset'), 45);
@@ -498,8 +505,50 @@ function formatCrewContext(root = process.cwd()) {
   }
   if (peers.edgelord) {
     const el = peers.edgelord;
-    const breaches = Number(el.openBreaches || (Array.isArray(el.breaches) ? el.breaches.length : 0)) || 0;
+    const rawOpen = el.openFaults ?? el.openBreaches ?? (Array.isArray(el.faults) ? el.faults.length : (Array.isArray(el.breaches) ? el.breaches.length : 0));
+    const breaches = Number(rawOpen) || 0;
     parts.push(`EdgeLord(Ronnie): ${breaches} open breach(es)`);
+  }
+  if (peers.infrasmith) {
+    const is = peers.infrasmith;
+    const status = is.rollbackReady === false
+      ? 'rollback=NO'
+      : (is.rollbackReady === true ? 'rollback=OK' : sanitizeText(String(is.status || is.deployStatus || 'armed'), 24));
+    parts.push(`InfraSmith(Zack): ${status}`);
+  }
+  if (peers.storyteller) {
+    const st = peers.storyteller;
+    const status = sanitizeText(String(st.status || st.activeCampaign || st.positioning || 'armed'), 28);
+    parts.push(`StoryTeller(Nate): ${status}`);
+  }
+  if (peers.cloutchaser) {
+    const cc = peers.cloutchaser;
+    const status = cc.safeToPublish === false
+      ? 'publish=HOLD'
+      : sanitizeText(String(cc.status || cc.activeCampaign || (cc.safeToPublish === true ? 'publish=OK' : 'armed')), 28);
+    parts.push(`CloutChaser(Vic): ${status}`);
+  }
+  if (peers.userchamp) {
+    const uc = peers.userchamp;
+    const status = uc.reproVerified === true
+      ? 'repro=YES'
+      : sanitizeText(String(uc.status || uc.activeQueue || 'armed'), 28);
+    parts.push(`UserChamp(Ray): ${status}`);
+  }
+  if (peers.redline) {
+    const rl = peers.redline;
+    const status = sanitizeText(String(rl.policyStatus || rl.status || 'armed'), 24);
+    parts.push(`RedLine(Jules): policy=${status}`);
+  }
+  if (peers.measureup) {
+    const mu = peers.measureup;
+    const status = sanitizeText(String(mu.marginStatus || mu.status || 'armed'), 24);
+    parts.push(`MeasureUp(Dave): margin=${status}`);
+  }
+  if (peers.dealmaker) {
+    const dm = peers.dealmaker;
+    const status = sanitizeText(String(dm.pipelineStatus || dm.status || dm.activeCampaign || 'armed'), 28);
+    parts.push(`DealMaker(Quinn): ${status}`);
   }
   return parts.length > 0 ? `Crew Peers [active] ${parts.join(' | ')}` : '';
 }
@@ -569,7 +618,7 @@ function formatTaskEnvelope(task = {}) {
 
 // Aggregates unit-economics ROI across .rainmaker.json, .ai-audit/ VIBES provenance, and ~/.config/{neckbeard,rainmaker}/telemetry/sessions.jsonl.
 function computeRoiSummary(root = process.cwd(), env = process.env) {
-  const ledger = readLedger(root, env) || sanitizeLedger({});
+  const ledger = readLedger(root, env) || sanitizeLedger({}, env);
   let vibesTokens = 0;
   let vibesCostUsd = 0;
   let vibesLinesAdded = 0;
