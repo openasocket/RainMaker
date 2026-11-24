@@ -1,6 +1,6 @@
 // RainMaker (Value Val) native plugin for OpenCode & Kilo Code.
-// Mounts the five RainMaker skills and injects the active ruleset, .rainmaker.json
-// value ledger (activeOutcome, cutline, backlog), and 5-Character Crew context.
+// Mounts all six RainMaker skills and injects the active ruleset, .rainmaker.json
+// value ledger (activeOutcome, cutline, backlog), 13-Persona Crew context, and memory digest.
 
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
@@ -12,6 +12,7 @@ const require = createRequire(import.meta.url);
 const { defaultLevel, defaultPersona, normalizeLevel, rules, detectCrewEnsemble, formatEnsembleRules } = require('../../hooks/lib.js');
 const { handleSubcommand, parseCommand } = require('../../hooks/prompt.js');
 const { readLedger, formatLedgerContext } = require('../../hooks/ledger.js');
+const { buildMemoryInjection } = require('../../hooks/memory.js');
 
 let sessionLevel = defaultLevel();
 
@@ -24,6 +25,11 @@ function assembleContextPayload(workspaceRoot = process.cwd()) {
   try {
     const ledgerBlock = formatLedgerContext(workspaceRoot, process.env, { includeCrewPeers: ensembleInfo.isEnsembleLeader });
     if (ledgerBlock) blocks.push(ledgerBlock);
+  } catch {}
+  try {
+    const query = cfg ? `${cfg.activeOutcome || ''} ${cfg.northStar || ''}`.trim() : '';
+    const memDigest = buildMemoryInjection({ env: process.env, maxTokens: 600, limit: 8, query });
+    if (memDigest) blocks.push(memDigest);
   } catch {}
   return blocks.join('\n\n');
 }
@@ -64,12 +70,21 @@ export default {
       await hostCtx.command.transform((registry) => {
         registry.add({
           name: 'rainmaker',
-          description: 'Manage RainMaker level, Value Val persona, active outcome, scope cutline, inbox triage, and ROI',
+          description: 'Manage RainMaker level, Value Val persona, outcome, northstar, cutline, budget, triage, spec, deliver, memory, ROI, and Crew status',
           execute: async ({ prompt }) => {
             const parsed = parseCommand(`/rainmaker ${(prompt && prompt.text) || ''}`);
-            if (typeof parsed === 'string' && normalizeLevel(parsed)) sessionLevel = normalizeLevel(parsed);
-            else if (parsed === 'on') sessionLevel = sessionLevel === 'off' ? 'full' : sessionLevel;
-            else if (parsed && typeof parsed === 'object') handleSubcommand(parsed, process.cwd());
+            if (typeof parsed === 'string' && normalizeLevel(parsed)) {
+              sessionLevel = normalizeLevel(parsed);
+              return `RAINMAKER level is now ${sessionLevel}.`;
+            }
+            if (parsed === 'on') {
+              sessionLevel = sessionLevel === 'off' ? 'full' : sessionLevel;
+              return `RAINMAKER level is now ${sessionLevel}.`;
+            }
+            if (parsed && typeof parsed === 'object') {
+              return handleSubcommand(parsed, process.cwd());
+            }
+            return '';
           },
         });
       });
