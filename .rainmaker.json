@@ -2,7 +2,7 @@
   "shared": true,
   "persona": "valentina",
   "northStar": "Smallest scope that delivers measurable user and business value across all 8 AI coding harnesses with verified token ROI",
-  "activeOutcome": "Ship RainMaker v0.1.0 8-harness plugin, Value Val persona, 5 skills, .rainmaker.json ledger guard, and shared Crew inbox triage",
+  "activeOutcome": "Ship RainMaker v0.2 Universe Hardening: 13-persona interop, Unified CREW_CONFIG_DIR 3-tier memory with enclave walls, closed-loop delivery, hermetic installer, and Crew Spark template",
   "targetSegment": "Product-minded engineers, tech leads, founders, and multi-agent AI dev teams",
   "cutline": [
     "No external npm runtime dependencies or network calls in hooks",
@@ -19,12 +19,37 @@
       "ePatchHours": 0.5,
       "valueScore": 200.0,
       "priority": "P1",
-      "assignedTo": ["propellerhead", "neckbeard", "hipster", "edgelord"],
+      "assignedTo": [
+        "propellerhead",
+        "neckbeard",
+        "hipster",
+        "edgelord"
+      ],
       "acceptanceProof": "node --test test/*.test.js passes 100% with parity and censorship gates verified",
       "status": "delivered"
+    },
+    {
+      "id": "VAL-02",
+      "title": "RainMaker v0.2 Universe Hardening: 13-persona interop, hardened PreToolUse guards, Unified CREW_CONFIG_DIR 3-tier memory with enclave walls, closed-loop delivery, Crew Spark template, and hermetic installer",
+      "userImpact": 10,
+      "urgency": 9,
+      "ePatchHours": 1.0,
+      "valueScore": 90.0,
+      "priority": "P1",
+      "assignedTo": [
+        "headhoncho",
+        "propellerhead",
+        "neckbeard",
+        "hipster",
+        "edgelord"
+      ],
+      "acceptanceProof": "npm test passes 100% across test/hooks.test.js, test/memory.test.js, and test/portable.test.js with zero failures, zero skips, shell: false installer, and clean enclave isolation",
+      "status": "delivered",
+      "deliveredAtIso": "2026-11-23T22:35:00.000Z"
     }
   ],
   "valueLearnings": [
-    "Single-owner .rainmaker.json + append-only .rainmaker-inbox.jsonl eliminates multi-agent write races while keeping Value Val as sole backlog gatekeeper"
+    "Single-owner .rainmaker.json + append-only .rainmaker-inbox.jsonl eliminates multi-agent write races while keeping Value Val as sole backlog gatekeeper",
+    "Unified $CREW_CONFIG_DIR 3-tier memory with hard enclave walls, anti-memory-poisoning gates, and shell: false hermetic installation keeps cross-session learning safe and zero-dependency"
   ]
 }
