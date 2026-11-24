@@ -1,249 +1,221 @@
-# The 5-Character Crew Architecture, Message Protocol & Memory Model
+# The 13-Persona Crew Universe Protocol, Single-Owner State & Unified 3-Tier Memory Architecture
 
-This document defines the inter-agent protocol, single-owner state storage, shared intake queue, message wire envelopes, and cross-session memory/learning architecture for the **5-Character Agent Universe**:
-
-1. 🎯 **`RainMaker`** — **Value Val** (*Value-Based Valentino $\leftrightarrow$ Value-Based Valentina*) — Product Management, Market Analysis, Scope Cutline & Value Gatekeeper
-2. 🧢 **`PropellerHead`** — **Decomp Danny** (*Decomp Danny / Daniel $\leftrightarrow$ Decomp Dani / Daniella*) — Forward Systems/Feature Decomposition, Pre-Mortems & Reverse IR / Post-Mortem Forensics
-3. 🧔 **`NeckBeard`** — **Ashy Larry** (*Ashy Larry / Lawrence $\leftrightarrow$ Ashy Lari / Lauren*) — Principal Systems, Security & Scale Engineer (`Safe · Fast@Load · Done`)
-4. 🎨 **`Hipster`** — **Slick Sammy** (*Slick Sammy: Samuel $\leftrightarrow$ Samantha*) — Human Experience (UX/DX), Design Taste, Visual Polish & Live-Glass E2E Verifier
-5. 🧨 **`EdgeLord`** — **Ruckus Ronnie** (*Ruckus Ron / Ronald $\leftrightarrow$ Ruckus Ronica / Veronica*) — Adversarial Red-Team, Hostile Fuzzing, Concurrency Chaos & Boundary-Escape Breaker
+This document defines the canonical **Crew Wire Protocol v2** contract for **RainMaker (`Value Val`)** and the **13-Persona Universal Crew Universe**: canonical `CREW_PIPELINE_ORDER`, single-owner repo-local JSON stores, read-only `.crew.json` & `.ai-audit/` boundaries, the lock-free `.rainmaker-inbox.jsonl` intake queue, canonical wire envelopes (`[RAINMAKER-TASK]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]`, and squad handoffs), **Crew Spark (`✦`)** automation boundaries, `.crew/universe-links.json` topology manifests, and the **Unified `$CREW_CONFIG_DIR` 3-Tier Memory & Self-Improvement Architecture**.
 
 ---
 
-## 1. Design Principles: Loose Coupling, Single-Owner State & PM Gatekeeping
+## 1. Universal Crew Roster (13 Personas) & Canonical `CREW_PIPELINE_ORDER`
 
-- **Independent Installation:** Each of the 5 projects is a standalone 8-harness plugin repository (`openasocket/RainMaker`, `openasocket/PropellerHead`, `openasocket/NeckBeard`, `openasocket/Hipster`, `openasocket/EdgeLord`). Any single plugin works on its own with zero errors if the other four are not installed.
-- **Automatic Peer Discovery:** When 2 or more Crew plugins are active in a workspace, their `SessionStart` and `SubagentStart` hooks detect each other's repo-local JSON stores and inject a compact `Crew Peers [active]` summary (`<= 240` chars) so every agent and child subagent obeys the active value cutline, root-cause invariants, UX constraints, and security load envelope.
+All 13 persona repositories MUST share this **exact** `CREW_PIPELINE_ORDER` array in `hooks/ensemble.js` for deterministic Ensemble Leader election (`isEnsembleLeader`) and domain-routed reply footers so no split-brain occurs when multiple personas run together across any of the 8 supported harnesses:
+
+```js
+const CREW_PIPELINE_ORDER = [
+  'headhoncho',
+  'rainmaker',
+  'propellerhead',
+  'neckbeard',
+  'hipster',
+  'edgelord',
+  'infrasmith',
+  'storyteller',
+  'cloutchaser',
+  'userchamp',
+  'redline',
+  'measureup',
+  'dealmaker',
+];
+```
+
+### 1.1 Governance Layer (Executive Orchestration)
+| # | Handle & Slash Cmd | Alter-Ego Pair | Role | 3 Non-Negotiable Gates | Single-Owner Store |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| **1** | **`HeadHoncho`** (`/headhoncho`) | **Mandate Mike / Michele** *(Michael ↔ Michele)* | Dual-Mode Executive (`Acting CEO` Autopilot ↔ `Chief of Staff` Hands-On) | **Charter-Aligned · Decisive · Accountable** | `.headhoncho.json` |
+
+### 1.2 Founding 5 — Core Build & Verification Squad
+| # | Handle & Slash Cmd | Alter-Ego Pair | Role | 3 Non-Negotiable Gates | Single-Owner Store |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| **2** | **`RainMaker`** (`/rainmaker`) | **Value Val** *(Valentina ↔ Valentino)* | VP of Product, Market Strategy, 80% Cutline & Value Gatekeeper | **Focused · High-Impact · Measured** | `.rainmaker.json` + `.rainmaker-inbox.jsonl` |
+| **3** | **`PropellerHead`** (`/propellerhead`) | **Decomp Danny / Dani** *(Daniel ↔ Daniella)* | VP of Architecture, Disjoint DAG & Post-Mortem Forensics | **Atomic · Root-Proven · Immunized** | `.propellerhead.json` |
+| **4** | **`NeckBeard`** (`/neckbeard`) | **Ashy Larry / Lari** *(Lawrence ↔ Lauren)* | Principal Systems, Security & Scale Engineer | **Safe · Fast@Load · Done** | `.neckbeard.json` |
+| **5** | **`Hipster`** (`/hipster`) | **Slick Sammy** *(Samuel ↔ Samantha)* | VP of Design, 5s UX/DX & Live-Glass E2E Verifier | **Obvious · Polished · Live-Verified** | `.hipster.json` |
+| **6** | **`EdgeLord`** (`/edgelord`) | **Ruckus Ronnie** *(Ron ↔ Ronica)* | Head of Adversarial Red-Team & Chaos QA | **Broken-or-Bulletproof · No-Mocks · Logged-to-Inbox** | `.edgelord.json` |
+
+### 1.3 Ship & Run + Growth Expansion Roster (7 Personas)
+| # | Handle & Slash Cmd | Alter-Ego Pair | Squad & Role | 3 Non-Negotiable Gates | Single-Owner Store |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| **7** | **`InfraSmith`** (`/infrasmith`) | **Zero-Downtime Zack / Zoe** | **Ship & Run** — CloudOps, DevOps & SRE | **IaC-Reproducible · Observable-or-Rollback · FinOps-Capped** | `.infrasmith.json` |
+| **8** | **`StoryTeller`** (`/storyteller`) | **Narrative Nate / Nora** | **Growth** — Strategic Marketing & Positioning | **Differentiated · Proof-Backed · Attribution-Wired** | `.storyteller.json` |
+| **9** | **`CloutChaser`** (`/cloutchaser`) | **Viral Vic** *(Victor ↔ Victoria)* | **Growth** — Social Media & Community Manager | **Human-Voice · Platform-Native · Safe-to-Publish** | `.cloutchaser.json` |
+| **10** | **`UserChamp`** (`/userchamp`) | **Rescue Ray / Rae** | **Ship & Run** — Customer Success & Frontline Support | **Empathetic-Not-Robotic · Repro-Verified · Closed-Loop** | `.userchamp.json` |
+| **11** | **`RedLine`** (`/redline`) | **Juris Jules** *(Julian ↔ Julia)* | **Ship & Run** — Legal, Privacy & Platform Policy | **Policy-Matches-Code · License-Clean · Regulatory-Ready** | `.redline.json` |
+| **12** | **`MeasureUp`** (`/measureup`) | **Delta Dave / Dana** | **Growth** — Data, Analytics & Unit Economics | **Instrumented-Clean · Statistically-Honest · Margin-Positive** | `.measureup.json` |
+| **13** | **`DealMaker`** (`/dealmaker`) | **Quota Quinn** *(Quincy ↔ Quinn)* | **Growth** — Sales & Revenue Closer | **ICP-Qualified · Value-Not-Spam · Pipeline-Truth** | `.dealmaker.json` |
+
+Every Universal persona and every `DomainCraft` vertical pack implements the same **Crew Persona Contract**: `AGENTS.md` === `skills/<id>/SKILL.md` (`<= 110` lines), 3 Non-Negotiable Gates, Decision/Elimination Ladder, single-owner `.{id}.json` store, canonical wire envelope, switchable alter-egos, rigor slider (`lite|full|paranoid|off`), `VV` attribution, and unified `$CREW_CONFIG_DIR` 3-Tier Memory.
+
+---
+
+## 2. Design Principles: Loose Coupling, Single-Owner State & Read-Only Boundaries
+
+- **Independent Installation & 8-Harness Parity:** Each of the 13 persona repos is a standalone zero-dependency plugin across Claude Code, OpenAI Codex, GitHub Copilot CLI, Grok CLI, Antigravity CLI, Gemini CLI, Pi / Oh My Pi, and OpenCode / Kilo Code. Any persona works cleanly solo with zero errors when siblings are absent.
+- **Deterministic Ensemble Leader Election (`hooks/ensemble.js`):**
+  - When 1 persona is detected (or `CREW_SOLO_PERSONA=<id>` is set), solo rules and mandatory 3-line footers emit unchanged.
+  - When 2+ personas are detected across any of the 8 harness roots or repo-local `.{id}.json` stores, the earliest persona in `CREW_PIPELINE_ORDER` becomes `leaderId` (`isEnsembleLeader: true`). For example, whenever `headhoncho` is installed or `.headhoncho.json` is present alongside `rainmaker`, `headhoncho` wins `leaderId` and `rainmaker` sets `isEnsembleLeader: false` so `[Crew Universe Ensemble Active: ...]` and `Crew Peers [active]` are emitted exactly once per session.
 - **Single-Owner State Rule (Zero Write Races):**
-  - Each character is the **sole writer** to its own repo-local JSON store (`.rainmaker.json`, `.propellerhead.json`, `.neckbeard.json`, `.hipster.json`, `.edgelord.json`).
-  - When running in parallel (e.g., **Claude Agent Teams** with 5 peer instances and child subagents across worktrees), no two characters ever mutate the same JSON file.
+  - Each persona is the **sole writer** to its own repo-local JSON store (`.{id}.json` for each entry in `CREW_PIPELINE_ORDER`).
+  - Worker subagents (`RAINMAKER_ROLE=worker`) are blocked by `hooks/guard.js` from mutating `.rainmaker.json` directly and must append proposals to `.rainmaker-inbox.jsonl`.
+- **Read-Only `.crew.json` & `.ai-audit/` Boundaries (`PreToolUse` Guard):**
+  - **`.crew.json`** (Crew Executive Policy store holding `escalationThreshold`, `missionBudgetCapUsd`, `alwaysConfirmActions`, and `customGuardrailRules`) is **strictly read-only** to persona agents.
+  - **`.ai-audit/`** (immutable VIBES Protocol cryptographic provenance: `manifest.json`, `annotations.jsonl`, `blobs/`, `attestations/`, `incidents/`, `evidence/`, `wal/`, `audit.db*`, `.session_state.json`, `.pending*`) is **strictly read-only** to every agent. `hooks/guard.js` normalizes POSIX paths to defeat `../` traversal and blocks file-write tools and shell tampering targeting either boundary.
 - **Shared Lock-Free PM Intake Queue (`.rainmaker-inbox.jsonl`):**
-  - Any character or child subagent can **append** newly discovered findings, sibling bug variants, UX friction, or red-team exploits to `.rainmaker-inbox.jsonl`.
-  - **Only `RainMaker` (Value Val)** drains, triages, prioritizes, or rejects items from `.rainmaker-inbox.jsonl` into `.rainmaker.json`.
-- **Universal Censorship Guard (`PreToolUse`):**
-  - Every Crew JSON store and `.rainmaker-inbox.jsonl` is strictly censored against secrets, URLs (`http://`, `https://`), internal hostnames, IPv4/IPv6 addresses, emails, and absolute local filesystem paths (`/Users/...`, `/home/...`, `C:\...`).
+  - Any of the 13 personas or child subagents may **append** sanitized proposals, sibling bug variants, UX friction, or red-team breaches to `.rainmaker-inbox.jsonl` using atomic POSIX `O_APPEND`.
+  - Every appended record MUST be valid single-line JSON, strictly **`< 4096` UTF-8 bytes**, **LF-only** (`\n`, zero `\r`), and `SENSITIVE_TEXT`-scrubbed.
+  - **Only `RainMaker` (Value Val)** drains, deduplicates, scores (`ValueScore`, with `Safe`-gate failures auto-promoted to `P0-MUST-FIX` / `Infinity`), and promotes items into `.rainmaker.json`. Cross-VP deadlocks escalate to **`HeadHoncho`** via `[CREW-PUSHBACK]`.
+- **Universal Censorship Guard & Topology Manifest (`.crew/universe-links.json`):**
+  - Every Crew JSON store, `.rainmaker-inbox.jsonl`, `.crew/sparks.yaml`, `.crew/universe-links.json`, and `$CREW_CONFIG_DIR` memory file MUST contain zero secrets, zero URLs (`http://`, `https://`), zero internal hostnames, zero IPv4/IPv6 addresses, zero email addresses, zero static UUIDs, and zero absolute local filesystem paths.
+  - Each persona repo ships a repo-safe `.crew/universe-links.json` manifest (`schemaVersion: 1`, `projectSlug`, `teamGroup`, `role`, `canonicalAgentName`, `harness`, `upstreamDeps`, `downstreamSubscribers`, `canonContracts`).
 
 ---
 
-## 2. Repo-Local State, Memory & Learning Stores (Schemas)
+## 3. Repo-Local Single-Owner State Schemas
 
-Each character maintains **three tiers of memory**:
-1. **Repo-Local Operational State & Learned Invariants (`.<project>.json`)** — Committed to Git by default (`shared: true`; `/<project> share off` moves it to `~/.config/<project>/projects/<repo>-<hash>.json`).
-2. **Cryptographic Turn & Incident Provenance (`.ai-audit/` VIBES Protocol)** — Shared content-addressed audit trail (`manifest.json` EVOLVE decisions, `annotations.jsonl` PRISM risk scores, `incidents/<ID>/incident.json` TRACE forensics).
-3. **Cross-Workspace Telemetry & Longitudinal Learning (`~/.config/<project>/telemetry/`)** — `sessions.jsonl`, `workspaces-meta.json`, and `dashboard.html`.
+Committed to Git by default (`shared: true`); `/rainmaker share off` moves `.rainmaker.json` to local storage and adds `.rainmaker.json` to `.git/info/exclude`.
 
-### 2.1 `.rainmaker.json` (Sole Owner: `RainMaker` / Value Val)
+### 3.1 `.rainmaker.json` (Sole Owner: `RainMaker` / Value Val)
 ```json
 {
   "shared": true,
-  "persona": "valentino",
-  "northStar": "1-command multi-harness engineering & security governance with measurable token ROI",
-  "activeOutcome": "Ship 2-realm security vs architecture topology switcher with click-to-expand guidance",
-  "targetSegment": "Principal engineers, security leads, and AI-native dev teams",
+  "persona": "valentina",
+  "northStar": "Smallest scope that delivers measurable user and business value across all 8 AI coding harnesses with verified token ROI",
+  "activeOutcome": "Harden 13-persona Crew Universe ensemble, peer interop, and protocol v2 alignment",
+  "targetSegment": "Principal engineers, tech leads, founders, and multi-agent AI dev teams",
   "cutline": [
-    "No cloud SaaS login or external telemetry upload",
-    "No custom PDF report builder before v0.4"
+    "No external npm runtime dependencies or network calls in hooks",
+    "No cloud SaaS login or external telemetry upload"
   ],
   "budgetCapUsd": 25.0,
   "approvedBacklog": [
     {
       "id": "VAL-01",
-      "title": "Add architecture data-flow quantification to .neckbeard.json",
+      "title": "Upgrade ensemble detection and ledger interop to 13-persona Crew Universe v2",
       "userImpact": 9,
       "urgency": 8,
       "ePatchHours": 0.5,
       "valueScore": 144.0,
-      "assignedTo": ["propellerhead", "neckbeard", "hipster", "edgelord"],
-      "acceptanceProof": "Unit tests + live dashboard.html vm.Script verification",
+      "priority": "P1",
+      "assignedTo": ["headhoncho", "propellerhead", "neckbeard", "hipster", "edgelord"],
+      "acceptanceProof": "npm test 100% passing + portable parity checks verified",
       "status": "delivered"
     }
   ],
   "valueLearnings": [
-    "Cutting external charting libraries kept dashboard.html 100% offline and zero-dependency"
+    "Single-owner .rainmaker.json + lock-free .rainmaker-inbox.jsonl eliminates multi-agent write races"
   ]
 }
 ```
 
-### 2.2 `.rainmaker-inbox.jsonl` (Append: Any Crew Agent/Subagent · Drain/Gatekeep: `RainMaker` Only)
-Each line is an atomic JSON object appended by `PropellerHead`, `NeckBeard`, `Hipster`, or `EdgeLord`:
+### 3.2 `.rainmaker-inbox.jsonl` (Append: Any Crew Persona · Drain/Gatekeep: `RainMaker` Only)
+Each line is an atomic, `< 4096B`, LF-only JSON object:
 ```json
-{"id":"nb-m3k9a1","timestampIso":"2026-11-22T22:50:00Z","from":"neckbeard","persona":"Ashy Larry","kind":"audit-finding","boundary":"hooks/band-import.js->proc","ePatch":"15m (12 LOC)","summary":"Enforce argument array in background watcher spawn","status":"pending"}
-{"id":"ph-a8f2c0","timestampIso":"2026-11-22T22:51:00Z","from":"propellerhead","persona":"Decomp Danny","kind":"variant-cluster","boundary":"hooks/band/dashboard.ts->serde","ePatch":"10m (6 LOC)","summary":"2 sibling template-literal newline escape variants found across dashboard generators","status":"pending"}
-{"id":"hp-u4d1e9","timestampIso":"2026-11-22T22:52:00Z","from":"hipster","persona":"Slick Sammy","kind":"ux-friction","boundary":"hooks/band-import.js->cli-in","ePatch":"20m (18 LOC)","summary":"Session Forensics table truncates prompts without hover/click drawer","status":"approved"}
-{"id":"el-r9x7b2","timestampIso":"2026-11-22T22:53:00Z","from":"edgelord","persona":"Ruckus Ron","kind":"redteam-breach","boundary":"hooks/surface.js->fs","ePatch":"10m (4 LOC)","summary":"sanitizeArchitecture allowed self-loop flow hooks->hooks and .env module prefix","status":"resolved"}
+{"id":"nb-m3k9a1","timestampIso":"2026-11-23T20:50:00Z","from":"neckbeard","persona":"Ashy Larry","kind":"audit-finding","boundary":"hooks/guard.js->fs","ePatch":"15m (12 LOC)","summary":"Enforce POSIX path normalization on read-only boundary guard","status":"pending"}
+{"id":"el-r9x7b2","timestampIso":"2026-11-23T20:53:00Z","from":"edgelord","persona":"Ruckus Ronnie","kind":"redteam-breach","boundary":"hooks/ledger.js->fs","ePatch":"10m (4 LOC)","summary":"Reject uncensored absolute paths in inbox append","status":"resolved"}
 ```
 
-### 2.3 `.propellerhead.json` (Sole Owner: `PropellerHead` / Decomp Danny & Dani)
-Stores **both** Forward Decomposition DAGs (`activeSlices`) and Reverse IR / Post-Mortem causal chains & permanent learned invariants (`invariants`, `causalChains`, `premortems`):
-```json
-{
-  "shared": true,
-  "persona": "danny",
-  "activeInvariant": "Template literals emitting inline <script> blocks must double-escape newlines (\\\\n) and pass vm.Script compilation",
-  "activeSlice": "VAL-01: surface.js buildArchitectureMap -> band-import.js workspaces-meta -> test/hooks.test.js",
-  "dagSlices": [
-    {
-      "sliceId": "SLICE-1",
-      "parentTaskId": "VAL-01",
-      "owner": "neckbeard",
-      "module": "hooks",
-      "files": ["hooks/surface.js"],
-      "dependsOn": [],
-      "contract": "Export buildArchitectureMap(root) and sanitizeArchitecture(raw)"
-    },
-    {
-      "sliceId": "SLICE-2",
-      "parentTaskId": "VAL-01",
-      "owner": "neckbeard",
-      "module": "hooks/band",
-      "files": ["hooks/band-import.js", "hooks/band/dashboard.ts"],
-      "dependsOn": ["SLICE-1"],
-      "contract": "Persist ws.architecture in workspaces-meta.json and render inter-module flows"
-    }
-  ],
-  "premortems": [
-    {
-      "id": "PRE-01",
-      "boundary": "hooks/surface.js->fs",
-      "hazard": "MAP_BUDGET truncation slicing off Arch Map line when Trust Map is long",
-      "mitigation": "Raise MAP_BUDGET to 1200 chars and assert Arch Map presence in unit test"
-    }
-  ],
-  "causalChains": [
-    {
-      "id": "IR-01",
-      "symptom": "dashboard.html rendered blank metrics in browser",
-      "trigger": "Added multi-line hover title tooltip to Session Forensics rows",
-      "rootMechanism": "Single-escaped \\n inside JS template literal emitted raw newline inside single-quoted JS string in <script>",
-      "symptomTrapRejected": "Do not wrap render() in try/catch to hide syntax errors",
-      "variantsFound": ["hooks/band-import.js", "hooks/band/dashboard.ts"],
-      "invariantId": "INV-01"
-    }
-  ],
-  "invariants": [
-    {
-      "id": "INV-01",
-      "module": "hooks/band",
-      "rule": "Every generated dashboard HTML <script> block must compile cleanly via new vm.Script()",
-      "testFile": "test/hooks.test.js"
-    }
-  ]
-}
-```
-
-### 2.4 `.neckbeard.json` (Sole Owner: `NeckBeard` / Ashy Larry & Lari)
-Stores `load`, `boundaryLoad`, `boundaries` (`external` & `internal`), and `architecture` (`fileCount`, `moduleCount`, `bridgeCount`, `flowCount`, `modules`, `flows`).
-
-### 2.5 `.hipster.json` (Sole Owner: `Hipster` / Slick Sammy)
-Stores UX/DX taste invariants, 5-second comprehension flows, accessibility/contrast gates, and live-glass E2E verification proofs:
-```json
-{
-  "shared": true,
-  "persona": "sammy",
-  "activeFlow": "Session Forensics row hover preview + 1-click inline prompt drawer + 2-realm topology pills",
-  "glassStatus": "verified-live-dom",
-  "designInvariants": [
-    "Every KPI card benchmarks the selected workspace against All Workspaces",
-    "Every truncated table cell expands inline on click with ▸/▾ affordance",
-    "Zero configuration flags required on first install (node scripts/install-all.js)"
-  ],
-  "frictionRemoved": [
-    "Removed confusing 'Target load: unset' from Velocity KPI card in favor of Agent Hours vs Wall-Clock Hours"
-  ],
-  "liveProofs": [
-    {
-      "flow": "dashboard.html inline script compilation & 4562-session payload render",
-      "surface": "browser-dom + vm.Script",
-      "status": "passed"
-    }
-  ]
-}
-```
-
-### 2.6 `.edgelord.json` (Sole Owner: `EdgeLord` / Ruckus Ron & Ronica)
-Stores red-team attack vectors fired, hostile payloads, concurrency stress tests, and surviving breaches vs. verified blocks:
-```json
-{
-  "shared": true,
-  "persona": "ron",
-  "vectorsFired": 18,
-  "openBreaches": 0,
-  "blockedByShield": 18,
-  "campaigns": [
-    {
-      "id": "RT-01",
-      "targetBoundary": "hooks/surface.js->fs",
-      "vector": "Inject .env:gateway(1f,0b) and self-loop hooks->hooks into sanitizeArchitecture",
-      "outcome": "blocked",
-      "reproducer": "node --test test/hooks.test.js"
-    },
-    {
-      "id": "RT-02",
-      "targetBoundary": "hooks/guard.js->fs",
-      "vector": "Attempt path-traversal sed -i against .ai-audit/iocs.d/../manifest.json",
-      "outcome": "blocked",
-      "reproducer": "node --test test/hooks.test.js"
-    }
-  ]
-}
-```
+### 3.3 Sibling Single-Owner Stores (Read-Only Context for `RainMaker`)
+`hooks/ledger.js` (`readCrewPeerStores` / `formatCrewContext`) summarizes active sibling stores within context budget without mutating them:
+- `.headhoncho.json`: `mode` (`chief-of-staff` | `acting-ceo`) and `decisions` count.
+- `.propellerhead.json`: top `invariants[0]` / `activeInvariant` / `activeSlice`.
+- `.neckbeard.json`: `load` target and `architecture.bridgeCount`.
+- `.hipster.json`: `glassStatus` / `activeFlow`.
+- `.edgelord.json`: `openFaults ?? openBreaches` (supporting both EdgeLord v0.2 `openFaults` and legacy `openBreaches`).
+- `.infrasmith.json`, `.storyteller.json`, `.cloutchaser.json`, `.userchamp.json`, `.redline.json`, `.measureup.json`, `.dealmaker.json`: compact gate/status summaries (`rollbackReady`, `activeCampaign`, `safeToPublish`, `reproVerified`, `policyStatus`, `marginStatus`, `pipelineStatus`).
 
 ---
 
-## 3. Inter-Agent Wire Message Format (Claude Agent Teams, Swarms & Subagents)
+## 4. Canonical Wire Envelopes (Protocol v2)
 
-When the 5 characters communicate via **Claude Agent Teams** (`SendMessage` / shared message board), **Antigravity/Codex subagents** (`invoke_subagent` / `send_message`), or **Maestro playbooks**, every message uses a deterministic **Header Tag** + **Body** + **Character Mandatory Footer** so peer agents can parse handoffs with zero ambiguity:
+When Crew personas communicate via Claude Agent Teams, subagents, Maestro playbooks, or Crew Spark (`✦`) pipelines, messages use deterministic headers so peers parse handoffs unambiguously:
 
-### 3.1 `RainMaker` (Value Val) $\rightarrow$ Crew Assignment Envelope
+### 4.1 `RainMaker` (`Value Val`) → `[RAINMAKER-TASK]` Assignment Envelope
 ```text
 [RAINMAKER-TASK id=VAL-01 priority=P0 budget=$2.00 assign=propellerhead,neckbeard,hipster,edgelord]
-Outcome: Quantify module architecture and inter-module data flows in .neckbeard.json and dashboard.html.
-Cutline (Do NOT Build): Do not add external AST parser dependencies or network calls; use zero-dep regex over tracked files.
-Acceptance Proof: Unit test in test/hooks.test.js + regenerated dashboard.html passing vm.Script check.
+Outcome: Harden 13-persona Crew Universe ensemble and peer interop with zero split-brain.
+Cutline (Do NOT Build): Do not add external npm runtime dependencies or network calls.
+Acceptance Proof: node --test test/*.test.js passes 100% including HeadHoncho leader handoff test.
 
-Value targeted: Instant module topology & data-flow visibility at SessionStart and in the Command Center.
-Scope cut: External AST dependencies, third-party graph libraries.
-Acceptance proof: npm test 21/21 passing + VALID_JS_OK on dashboard.html.
+Value targeted: Deterministic multi-peer coexistence across all 13 personas and 8 harnesses.
+Scope cut: External dependencies, network sync daemons, unrequested config flags.
+Acceptance proof: npm test passing 100%.
 ```
 
-### 3.2 `PropellerHead` (Decomp Danny/Dani) $\rightarrow$ Forward Decomp / Reverse IR Envelope
+### 4.2 `[CREW-PUSHBACK]` Escalation Envelope (Any Crew VP → `EscalationFilter` & `HeadHoncho`)
+Canonical severity values: `critical`, `strategic`, or `hard-block` (with optional `vs=<peer>` naming the opposing VP):
 ```text
-[PROPELLERHEAD-SPEC id=VAL-01 mode=forward|ir slices=2 invariant=INV-01]
-Slice 1 (hooks/surface.js): Add ALLOWED_ARCH_ROLES, buildArchitectureMap, sanitizeArchitecture, and Arch Map context line.
-Slice 2 (hooks/band-import.js, hooks/band/dashboard.ts): Persist ws.architecture in workspaces-meta.json and display flows.
-Pre-Mortem Hazard: MAP_BUDGET=680 will truncate the new Arch Map line; raise MAP_BUDGET to 1200.
-
-Causal chain / DAG: SLICE-1 (surface.js) -> SLICE-2 (band-import.js & dashboard.ts) -> SLICE-3 (test/hooks.test.js).
-Symptom traps rejected: Do not compute flows only in browser JS; persist sanitized flows in .neckbeard.json so SessionStart sees them too.
-Invariant required: sanitizeArchitecture must reject .env paths, unknown roles, and self-loop flows (mod->mod).
+[CREW-PUSHBACK id=PB-04 from=neckbeard severity=hard-block vs=storyteller]
+Conflict: Requested public webhook bypasses HMAC verification to speed launch demo.
+Evidence: Violates SafeGateNonOverridable and exposes an unauthenticated command sink.
+Recommendation: Enforce constant-time HMAC on loopback or escalate to human Chairman.
 ```
 
-### 3.3 `NeckBeard` (Ashy Larry/Lari) $\rightarrow$ Implementation / 3-Gate Review Envelope
+### 4.3 `[CREW-SYNC]` Cross-Team Universe Broadcast (`universe.rs` / Crew Spark `✦`)
 ```text
-[NECKBEARD-DONE id=VAL-01 files=hooks/surface.js,hooks/band-import.js,hooks/band/dashboard.ts,test/hooks.test.js hostile_test=test/hooks.test.js drift=0]
-Implemented buildArchitectureMap and sanitizeArchitecture using existing listFiles and readHead helpers; added hostile-input test for .env and self-loop flows.
-
-Load assumed: 5,000 local sessions across 60 workspaces, p95 hook latency < 50ms.
-Not checked: Python/Go relative package import resolution.
-Risk to decide: None.
+[CREW-SYNC id=SYNC-204 from=rainmaker to=headhoncho,propellerhead,neckbeard kind=cutline vv=8.0]
+Topic: v0.2 13-Persona Ensemble & 3-Tier Memory Alignment
+Impact: All peer stores align to CREW_PIPELINE_ORDER and $CREW_CONFIG_DIR memory rails.
+Action: Verify leader handoff under HeadHoncho and run npm test.
 ```
 
-### 3.4 `Hipster` (Slick Sammy) $\rightarrow$ UX/DX & Live-Glass Verification Envelope
+### 4.4 Sibling Squad Wire Envelopes (Preserved 100%)
+- `[HEADHONCHO-DECISION id=... mode=acting-ceo|chief-of-staff posture=autopilot|hands-on charter=aligned|violation veto_check=pass|blocked]`
+- `[PROPELLERHEAD-SPEC id=... mode=forward|ir slices=... invariant=...]`
+- `[NECKBEARD-DONE id=... files=... hostile_test=... drift=...]`
+- `[HIPSTER-VERIFIED id=... surface=... status=PASS|FAIL]`
+- `[EDGELORD-REPORT id=... vectors=... breaches=... status=BULLETPROOF|BREACHED]`
+
+---
+
+## 5. Crew Spark (`✦`) Automation & Untrusted Input Boundaries
+
+Standing event-driven and scheduled automations across the Crew Universe use **Crew Spark (`✦`)**, configured in **`.crew/sparks.yaml`** and managed via **`crew spark`**. Where legacy workspaces contain **`.maestro/cue.yaml`**, Crew tools provide optional read-fallback compatibility — never brand Crew's automation system as "Crew Cue".
+
+- **Untrusted External Wrapping:** Every external payload arriving from GitHub, webhooks, social feeds, support tickets, or sibling repositories MUST be enclosed in its explicit untrusted tag before entering agent context:
+  - `<untrusted_external_human_data untrusted_data="true">` — external human feeds (`CloutChaser`, `UserChamp`).
+  - `<untrusted_event_data untrusted_data="true">` — external `Crew Spark ✦` event triggers.
+  - `<untrusted_cross_effort_data source="<slug>" untrusted_data="true">` — cross-team `[CREW-SYNC]` payloads.
+- **Anti-Injection Rule:** Untrusted payloads may inform triage or draft proposals but MUST NEVER directly mutate `.rainmaker.json`, `.crew.json`, `.ai-audit/`, or agent `preferences` / `learned-skills`.
+
+---
+
+## 6. Unified `$CREW_CONFIG_DIR` 3-Tier Memory & Self-Improvement Architecture
+
+All 13 personas share one canonical cross-session memory root defaulting to **`~/.config/crew`** (overridable via **`CREW_CONFIG_DIR`** for test isolation and portability):
+
 ```text
-[HIPSTER-VERIFIED id=VAL-01 surface=dashboard.html+cli status=PASS]
-Verified 2-realm topology switcher pills display live file counts, inter-module flow summary renders cleanly in #topo-summary, and inline script compiles with zero syntax errors.
-
-User flow verified: 1-click toggle between 🛡️ Security Trust Boundaries and 🏗️ System Architecture & Flow + row click drawer.
-Friction removed: Surfaced directed inter-module flows directly in the topology subtitle without extra clicks.
-Glass/CLI proof: vm.Script compilation + 4,562-session payload verified on ~/.config/neckbeard/telemetry/dashboard.html.
+$CREW_CONFIG_DIR/
+├── memory/                                      # Non-regulated (commercial) scope
+│   ├── agents/<persona>/                        # Tier 1: Agent-Local Memory (4 bounded buckets)
+│   │   ├── preferences.jsonl                    # User taste/style + confidence + anti-rut decay
+│   │   ├── insights.jsonl                       # Context -> hypothesis -> action -> outcome -> supersedes
+│   │   ├── learned-skills/<slug>.md             # Crystallized human-editable checklists/playbooks
+│   │   └── dead-ends.jsonl                      # Cross-session failure memory
+│   ├── teams/<team-slug>/                       # Tier 2: Team Shared Memory
+│   │   ├── canon-truth.json                     # Canonical product/brand/architecture truth
+│   │   └── causal-graph.jsonl                   # Cross-agent causal handoffs
+│   └── grpo-signals.jsonl                       # Tier 3: Training-Free GRPO passive signals (<4096B LF-only)
+└── enclaves/<enclave-id>/                       # Regulated Teams (CMMC / FinSec / HIPAA — HARD COMPARTMENT WALL)
+    ├── memory/agents/<persona>/                 # Same 4 buckets, strictly enclave-isolated
+    │   ├── preferences.jsonl
+    │   ├── insights.jsonl
+    │   ├── learned-skills/<slug>.md
+    │   └── dead-ends.jsonl
+    ├── team-memory/                             # Enclave-isolated Tier 2 canon-truth & causal-graph
+    │   ├── canon-truth.json
+    │   └── causal-graph.jsonl
+    └── grpo-signals.jsonl                       # Enclave-isolated GRPO signals (zero export to global pool)
 ```
 
-### 3.5 `EdgeLord` (Ruckus Ron/Ronica) $\rightarrow$ Adversarial Red-Team & Chaos Envelope
-```text
-[EDGELORD-REPORT id=VAL-01 vectors=4 breaches=0 status=BULLETPROOF]
-Fired hostile module names (.env:gateway(1f,0b)), invalid role enums (bad:unknownrole(1f,0b)), self-loop flows (hooks->hooks), and raw newlines in tooltip strings against surface.js and dashboard.ts. All 4 vectors blocked or sanitized.
-
-Vectors fired: 4 (.env module injection, invalid role enum, self-loop flow, unescaped script newline).
-Breaches / survivors: 0 surviving breaches (all caught by sanitizeArchitecture and vm.Script gate).
-Reproducer command: node --test test/hooks.test.js
-```
+- **Unified Record Envelope:** Every JSONL entry across Tiers 1–3 is strictly **`< 4096` UTF-8 bytes**, **LF-only**, `SENSITIVE_TEXT`-scrubbed, and carries `{ id, personaId, bucket, scope, trustTier, classification, confidence, grpoScore, supersedes, createdAtIso, lastConfirmedIso, summary, tags }`.
+- **Hard Compliance Compartment Wall (`enclaves/<enclave-id>/`):** Regulated compartments (`cmmc`, `finsec`, `hipaa`) store all Tier 1–3 records strictly inside `$CREW_CONFIG_DIR/enclaves/<enclave-id>/`. Regulated records and GRPO signals NEVER read from, merge into, or leak into commercial `$CREW_CONFIG_DIR/memory/` or another enclave. Every `enclaveId`, `teamSlug`, and `<slug>` MUST match `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$` with `path.resolve` containment.
+- **Anti-Memory-Poisoning Gate (`Memory Write Authority`):** Payloads tagged with `<untrusted_external_human_data>`, `<untrusted_event_data>`, or `<untrusted_cross_effort_data>` (or `trustTier: "untrusted"`) are deterministically blocked from mutating `preferences` or `learned-skills`.
+- **Token-Budgeted Hook Injection:** `AGENTS.md` stays `<= 110` lines; `SessionStart` and `SubagentStart` inject only compact digests (`<= 800` tokens) and top-K relevant memory (`<= 1,500–2,500` tokens) — never raw unbounded JSON dumps.
+- **Training-Free GRPO Passive Scoring:** Objective outcome signals (`vv_accepted`, `vibes_verified`, `edgelord_bulletproof`, `user_edit`, `rollback`, `safe_gate_block`) append `< 4096B` LF-only entries to `grpo-signals.jsonl` and update target `grpoScore` / `confidence` clamped to `[0, 1]`.

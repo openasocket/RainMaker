@@ -184,9 +184,54 @@ test('shared description pitch across manifests, README, and zero local paths', 
     'skills/rainmaker-triage/SKILL.md',
     'skills/rainmaker-spec/SKILL.md',
     'skills/rainmaker-roi/SKILL.md',
+    '.crew/universe-links.json',
   ]) {
     const text = readText(doc);
     assert.ok(!localUserRe.test(text), `${doc} must not contain local home directory paths`);
     assert.ok(!text.includes('dev-' + 'shit'), `${doc} must not contain local workspace paths`);
   }
+});
+
+test('.crew/universe-links.json schema and zero local paths, secrets, or static UUIDs', () => {
+  const { SENSITIVE_TEXT } = require('../hooks/ledger');
+  const { findSecret } = require('../hooks/guard');
+
+  assert.strictEqual(fs.existsSync(p('.crew/universe-links.json')), true, '.crew/universe-links.json must exist');
+  const raw = readText('.crew/universe-links.json');
+  const links = JSON.parse(raw);
+
+  assert.strictEqual(links.schemaVersion, 1);
+  assert.strictEqual(links.projectSlug, 'rainmaker');
+  assert.strictEqual(links.teamGroup, 'THE CREW');
+  assert.strictEqual(links.role, 'build-product-pm');
+  assert.strictEqual(links.canonicalAgentName, 'Rainmaker-Antigravity');
+  assert.strictEqual(links.harness, 'antigravity');
+  assert.deepStrictEqual(links.upstreamDeps, ['crew-app', 'headhoncho']);
+  assert.deepStrictEqual(links.downstreamSubscribers, [
+    'crew-app',
+    'propellerhead',
+    'neckbeard',
+    'hipster',
+    'edgelord',
+    'infrasmith',
+    'storyteller',
+    'cloutchaser',
+    'userchamp',
+    'redline',
+    'measureup',
+    'dealmaker',
+  ]);
+  assert.deepStrictEqual(links.canonContracts, [
+    'crew-wire-protocol-v2',
+    '3-tier-memory-v1',
+    'crew-spark-v1',
+    'vv-attribution-model',
+    'brand-typography-didot',
+  ]);
+
+  SENSITIVE_TEXT.lastIndex = 0;
+  assert.strictEqual(SENSITIVE_TEXT.test(raw), false, '.crew/universe-links.json must not match SENSITIVE_TEXT (URLs, IPs, emails, local paths, tokens)');
+  SENSITIVE_TEXT.lastIndex = 0;
+  assert.strictEqual(findSecret(raw, 'paranoid'), null, '.crew/universe-links.json must not contain secrets');
+  assert.strictEqual(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(raw), false, '.crew/universe-links.json must not contain static UUIDs');
 });

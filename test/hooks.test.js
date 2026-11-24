@@ -7,16 +7,20 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const { check, findSecret, findVibesTamper } = require('../hooks/guard');
-const { parseCommand } = require('../hooks/prompt');
+const { parseCommand, handleSubcommand } = require('../hooks/prompt');
 const {
+  CREW_PEER_FILES,
   computeValueScore,
   parseEPatchHours,
+  sanitizeBacklogItem,
+  sanitizeLedger,
   checkRainmakerJson,
   checkCrewStoreJson,
   readLedger,
   writeLedger,
   appendInboxProposal,
   triageInbox,
+  readCrewPeerStores,
   formatCrewContext,
   formatLedgerContext,
   formatTaskEnvelope,
@@ -353,14 +357,41 @@ test('Pi/Oh My Pi extension, OpenCode/Kilo adapter, and multi-harness installer 
 });
 
 test('Smart Singleton vs. Multi-Peer Ensemble Coexistence in SessionStart and SubagentStart', () => {
-  const { detectCrewEnsemble, formatEnsembleRules } = require('../hooks/ensemble');
+  const {
+    CREW_PIPELINE_ORDER,
+    CREW_STORE_FILES,
+    getHomeDir,
+    detectCrewEnsemble,
+    formatEnsembleRules,
+  } = require('../hooks/ensemble');
   const { rules } = require('../hooks/lib');
+
+  assert.deepStrictEqual(CREW_PIPELINE_ORDER, [
+    'headhoncho',
+    'rainmaker',
+    'propellerhead',
+    'neckbeard',
+    'hipster',
+    'edgelord',
+    'infrasmith',
+    'storyteller',
+    'cloutchaser',
+    'userchamp',
+    'redline',
+    'measureup',
+    'dealmaker',
+  ]);
+  assert.strictEqual(Object.keys(CREW_STORE_FILES).length, 13);
+  assert.strictEqual(getHomeDir({ HOME: '/tmp/rm-home' }), '/tmp/rm-home');
 
   // 1. Singleton mode (clean HOME + no peer stores in cwd)
   const soloHome = tmpDir();
   const soloCwd = tmpDir();
   const soloEnv = { ...process.env, HOME: soloHome, USERPROFILE: soloHome, RAINMAKER_STATE_DIR: tmpDir(), XDG_CONFIG_HOME: tmpDir() };
   delete soloEnv.CREW_SOLO_PERSONA;
+  delete soloEnv.CLAUDE_CONFIG_DIR;
+  delete soloEnv.CODEX_HOME;
+  delete soloEnv.COPILOT_HOME;
 
   const soloInfo = detectCrewEnsemble('rainmaker', soloCwd, soloEnv);
   assert.strictEqual(soloInfo.isEnsemble, false);
@@ -369,12 +400,12 @@ test('Smart Singleton vs. Multi-Peer Ensemble Coexistence in SessionStart and Su
 
   const soloStart = run('session-start.js', { session_id: 'SOLO-1', source: 'startup', cwd: soloCwd }, soloEnv).hookSpecificOutput.additionalContext;
   assert.ok(soloStart.includes('End every reply with the value targeted, the scope cut, and the acceptance proof.'));
-  assert.ok(!soloStart.includes('[5-Character Crew Ensemble Active:'));
+  assert.ok(!soloStart.includes('[Crew Universe Ensemble Active:'));
 
   const soloSub = run('subagent-start.js', { session_id: 'SOLO-1', cwd: soloCwd }, soloEnv).hookSpecificOutput.additionalContext;
   assert.ok(soloSub.includes('End every reply with the value targeted, the scope cut, and the acceptance proof.'));
 
-  // 2. Multi-Peer Ensemble mode (2+ Crew plugins installed on harness + sibling store in cwd)
+  // 2. Multi-Peer Ensemble mode (2+ Crew plugins installed on harness + sibling store in cwd, without HeadHoncho)
   const ensHome = tmpDir();
   const ensCwd = tmpDir();
   fs.mkdirSync(path.join(ensHome, '.claude', 'plugins', 'marketplaces', 'neckbeard'), { recursive: true });
@@ -382,14 +413,21 @@ test('Smart Singleton vs. Multi-Peer Ensemble Coexistence in SessionStart and Su
   fs.writeFileSync(path.join(ensCwd, '.neckbeard.json'), JSON.stringify({ shared: true, load: '200 rps' }));
   const ensEnv = { ...process.env, HOME: ensHome, USERPROFILE: ensHome, RAINMAKER_STATE_DIR: tmpDir(), XDG_CONFIG_HOME: tmpDir() };
   delete ensEnv.CREW_SOLO_PERSONA;
+  delete ensEnv.CLAUDE_CONFIG_DIR;
+  delete ensEnv.CODEX_HOME;
+  delete ensEnv.COPILOT_HOME;
 
   const ensInfo = detectCrewEnsemble('rainmaker', ensCwd, ensEnv);
   assert.strictEqual(ensInfo.isEnsemble, true);
   assert.strictEqual(ensInfo.isEnsembleLeader, true);
+  assert.strictEqual(ensInfo.leaderId, 'rainmaker');
   assert.deepStrictEqual(ensInfo.installedPeers, ['rainmaker', 'propellerhead', 'neckbeard']);
 
   const ensStart = run('session-start.js', { session_id: 'ENS-1', source: 'startup', cwd: ensCwd }, ensEnv).hookSpecificOutput.additionalContext;
-  assert.ok(ensStart.includes('[5-Character Crew Ensemble Active: rainmaker -> propellerhead -> neckbeard]'));
+  assert.ok(ensStart.includes('[Crew Universe Ensemble Active: rainmaker -> propellerhead -> neckbeard]'));
+  assert.ok(ensStart.includes('Governance: HeadHoncho'));
+  assert.ok(ensStart.includes('Ship & Run: InfraSmith, UserChamp, RedLine'));
+  assert.ok(ensStart.includes('Growth: StoryTeller, CloutChaser, MeasureUp, DealMaker'));
   assert.ok(ensStart.includes('When acting as the lead specialist for this domain (or when invoked directly via its slash command / subagent), end your reply with the value targeted, the scope cut, and the acceptance proof.'));
   assert.ok(!ensStart.includes('End every reply with the value targeted'));
   assert.ok(ensStart.includes('Crew Peers [active]'));
@@ -405,7 +443,7 @@ test('Smart Singleton vs. Multi-Peer Ensemble Coexistence in SessionStart and Su
     isEnsembleLeader: false,
     leaderId: 'rainmaker',
   });
-  assert.ok(!nonLeaderRules.includes('[5-Character Crew Ensemble Active:'));
+  assert.ok(!nonLeaderRules.includes('[Crew Universe Ensemble Active:'));
   assert.ok(nonLeaderRules.includes('When acting as the lead specialist for this domain'));
   const suppressedLedger = formatLedgerContext(ensCwd, ensEnv, { includeCrewPeers: false });
   assert.ok(!suppressedLedger.includes('Crew Peers [active]'));
@@ -414,7 +452,138 @@ test('Smart Singleton vs. Multi-Peer Ensemble Coexistence in SessionStart and Su
   const forcedSoloEnv = { ...ensEnv, CREW_SOLO_PERSONA: 'rainmaker' };
   const forcedSoloStart = run('session-start.js', { session_id: 'SOLO-2', source: 'startup', cwd: ensCwd }, forcedSoloEnv).hookSpecificOutput.additionalContext;
   assert.ok(forcedSoloStart.includes('End every reply with the value targeted, the scope cut, and the acceptance proof.'));
-  assert.ok(!forcedSoloStart.includes('[5-Character Crew Ensemble Active:'));
+  assert.ok(!forcedSoloStart.includes('[Crew Universe Ensemble Active:'));
+});
+
+test('13-persona leader election: HeadHoncho wins leaderId over RainMaker and suppresses duplicate leader banners', () => {
+  const { detectCrewEnsemble } = require('../hooks/ensemble');
+
+  // Case A: repo-local .headhoncho.json present alongside rainmaker
+  const homeA = tmpDir();
+  const cwdA = tmpDir();
+  fs.writeFileSync(path.join(cwdA, '.headhoncho.json'), JSON.stringify({ shared: true, mode: 'acting-ceo', decisions: [] }));
+  const envA = { ...process.env, HOME: homeA, USERPROFILE: homeA, RAINMAKER_STATE_DIR: tmpDir(), XDG_CONFIG_HOME: tmpDir() };
+  delete envA.CREW_SOLO_PERSONA;
+  delete envA.CLAUDE_CONFIG_DIR;
+  delete envA.CODEX_HOME;
+  delete envA.COPILOT_HOME;
+
+  const infoA = detectCrewEnsemble('rainmaker', cwdA, envA);
+  assert.strictEqual(infoA.isEnsemble, true);
+  assert.strictEqual(infoA.leaderId, 'headhoncho');
+  assert.strictEqual(infoA.isEnsembleLeader, false);
+  assert.deepStrictEqual(infoA.installedPeers, ['headhoncho', 'rainmaker']);
+
+  const startA = run('session-start.js', { session_id: 'HH-1', source: 'startup', cwd: cwdA }, envA).hookSpecificOutput.additionalContext;
+  assert.ok(!startA.includes('[Crew Universe Ensemble Active:'), 'RainMaker must not emit duplicate Ensemble Leader banner when HeadHoncho is active');
+  assert.ok(!startA.includes('Crew Peers [active]'), 'RainMaker must not emit duplicate Crew Peers summary when non-leader');
+  assert.ok(startA.includes('When acting as the lead specialist for this domain'));
+
+  const subA = run('subagent-start.js', { session_id: 'HH-1', cwd: cwdA }, envA).hookSpecificOutput.additionalContext;
+  assert.ok(!subA.includes('[Crew Universe Ensemble Active:'));
+  assert.ok(!subA.includes('Crew Peers [active]'));
+
+  // Case B: headhoncho plugin installed on harness (e.g., Claude plugins/cache or Copilot/Pi/OpenCode)
+  const homeB = tmpDir();
+  const cwdB = tmpDir();
+  fs.mkdirSync(path.join(homeB, '.claude', 'plugins', 'cache', 'headhoncho'), { recursive: true });
+  fs.mkdirSync(path.join(homeB, '.copilot', 'installed-plugins', 'infrasmith@infrasmith'), { recursive: true });
+  fs.mkdirSync(path.join(homeB, '.pi', 'agent', 'extensions'), { recursive: true });
+  fs.writeFileSync(path.join(homeB, '.pi', 'agent', 'extensions', 'redline.js'), '');
+  fs.mkdirSync(path.join(homeB, '.claude', 'plugins', 'marketplaces', 'dealmaker'), { recursive: true });
+  fs.writeFileSync(path.join(homeB, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'dealmaker@dealmaker': false } }));
+
+  const envB = { ...process.env, HOME: homeB, USERPROFILE: homeB, RAINMAKER_STATE_DIR: tmpDir(), XDG_CONFIG_HOME: tmpDir() };
+  delete envB.CREW_SOLO_PERSONA;
+  delete envB.CLAUDE_CONFIG_DIR;
+  delete envB.CODEX_HOME;
+  delete envB.COPILOT_HOME;
+
+  const infoB = detectCrewEnsemble('rainmaker', cwdB, envB);
+  assert.strictEqual(infoB.leaderId, 'headhoncho');
+  assert.strictEqual(infoB.isEnsembleLeader, false);
+  assert.deepStrictEqual(infoB.installedPeers, ['headhoncho', 'rainmaker', 'infrasmith', 'redline']);
+  assert.ok(!infoB.installedPeers.includes('dealmaker'), 'explicit false in Claude enabledPlugins must be respected');
+});
+
+test('13-persona ledger interop: sanitizeBacklogItem, formatCrewContext (including EdgeLord openFaults), and defaultPersona() fallbacks', () => {
+  const { CREW_PIPELINE_ORDER } = require('../hooks/ensemble');
+
+  // 1. CREW_PEER_FILES covers all 12 sibling persona stores (everything except rainmaker)
+  assert.deepStrictEqual(
+    Object.keys(CREW_PEER_FILES),
+    CREW_PIPELINE_ORDER.filter((id) => id !== 'rainmaker')
+  );
+
+  // 2. All 13 canonical persona IDs survive sanitizeBacklogItem() while unknown IDs are filtered out
+  const sanitizedItem = sanitizeBacklogItem({
+    id: 'VAL-13',
+    title: 'Cross-universe launch gate',
+    assignedTo: [...CREW_PIPELINE_ORDER, 'not-a-persona'],
+  });
+  assert.deepStrictEqual(sanitizedItem.assignedTo, CREW_PIPELINE_ORDER);
+
+  // 3. All 12 sibling stores render in formatCrewContext() cleanly (including EdgeLord v0.2 openFaults & legacy openBreaches)
+  const dir = tmpDir();
+  fs.writeFileSync(path.join(dir, '.headhoncho.json'), JSON.stringify({ mode: 'acting-ceo', decisions: [{ id: 'HH-01' }, { id: 'HH-02' }] }));
+  fs.writeFileSync(path.join(dir, '.propellerhead.json'), JSON.stringify({ activeInvariant: 'INV-01 single-source order' }));
+  fs.writeFileSync(path.join(dir, '.neckbeard.json'), JSON.stringify({ load: '1k rps', architecture: { bridgeCount: 2 } }));
+  fs.writeFileSync(path.join(dir, '.hipster.json'), JSON.stringify({ glassStatus: 'verified-live-dom' }));
+  fs.writeFileSync(path.join(dir, '.edgelord.json'), JSON.stringify({ openFaults: 2, openBreaches: 0 }));
+  fs.writeFileSync(path.join(dir, '.infrasmith.json'), JSON.stringify({ rollbackReady: true }));
+  fs.writeFileSync(path.join(dir, '.storyteller.json'), JSON.stringify({ activeCampaign: 'v0.2-launch' }));
+  fs.writeFileSync(path.join(dir, '.cloutchaser.json'), JSON.stringify({ safeToPublish: true }));
+  fs.writeFileSync(path.join(dir, '.userchamp.json'), JSON.stringify({ reproVerified: true }));
+  fs.writeFileSync(path.join(dir, '.redline.json'), JSON.stringify({ policyStatus: 'PASS' }));
+  fs.writeFileSync(path.join(dir, '.measureup.json'), JSON.stringify({ marginStatus: 'GREEN' }));
+  fs.writeFileSync(path.join(dir, '.dealmaker.json'), JSON.stringify({ pipelineStatus: 'Q4-ready' }));
+
+  const { peers } = readCrewPeerStores(dir);
+  assert.strictEqual(Object.keys(peers).length, 12);
+
+  const ctx = formatCrewContext(dir);
+  assert.match(ctx, /HeadHoncho\(Mike\): mode=acting-ceo \(2 decisions\)/);
+  assert.match(ctx, /PropellerHead\(Danny\): INV-01 single-source order/);
+  assert.match(ctx, /NeckBeard\(Larry\): load=1k rps \(2 bridges\)/);
+  assert.match(ctx, /Hipster\(Sammy\): verified-live-dom/);
+  assert.match(ctx, /EdgeLord\(Ronnie\): 2 open breach\(es\)/);
+  assert.match(ctx, /InfraSmith\(Zack\): rollback=OK/);
+  assert.match(ctx, /StoryTeller\(Nate\): v0\.2-launch/);
+  assert.match(ctx, /CloutChaser\(Vic\): publish=OK/);
+  assert.match(ctx, /UserChamp\(Ray\): repro=YES/);
+  assert.match(ctx, /RedLine\(Jules\): policy=PASS/);
+  assert.match(ctx, /MeasureUp\(Dave\): margin=GREEN/);
+  assert.match(ctx, /DealMaker\(Quinn\): Q4-ready/);
+
+  // EdgeLord openFaults=0 takes precedence over legacy openBreaches=4, and legacy openBreaches works when openFaults absent
+  fs.writeFileSync(path.join(dir, '.edgelord.json'), JSON.stringify({ openFaults: 0, openBreaches: 4 }));
+  assert.match(formatCrewContext(dir), /EdgeLord\(Ronnie\): 0 open breach\(es\)/);
+  fs.writeFileSync(path.join(dir, '.edgelord.json'), JSON.stringify({ openBreaches: 3 }));
+  assert.match(formatCrewContext(dir), /EdgeLord\(Ronnie\): 3 open breach\(es\)/);
+
+  // 4. defaultPersona() fallbacks across sanitizeLedger, writeLedger, triageInbox, and prompt.js
+  const defDir = tmpDir();
+  const cfgHome = tmpDir();
+  const cleanEnv = { ...process.env, XDG_CONFIG_HOME: cfgHome, RAINMAKER_STATE_DIR: tmpDir() };
+  delete cleanEnv.RAINMAKER_PERSONA;
+
+  assert.strictEqual(sanitizeLedger({}, cleanEnv).persona, 'valentina');
+  assert.strictEqual(sanitizeLedger({}, { ...cleanEnv, RAINMAKER_PERSONA: 'valentino' }).persona, 'valentino');
+  assert.strictEqual(sanitizeLedger({ persona: 'val' }, cleanEnv).persona, 'valentino');
+
+  const written = writeLedger(defDir, { activeOutcome: 'Verify valentina default' }, cleanEnv);
+  assert.strictEqual(written.persona, 'valentina');
+
+  const triageDir = tmpDir();
+  appendInboxProposal(triageDir, { id: 'el-99', from: 'edgelord', kind: 'redteam-breach', summary: 'Auth bypass test' });
+  const triaged = triageInbox(triageDir, { persist: true, env: cleanEnv });
+  assert.strictEqual(triaged.ledger.persona, 'valentina');
+
+  const promptDir = tmpDir();
+  assert.match(handleSubcommand({ action: 'persona', value: '' }, promptDir, cleanEnv), /Value-Based Valentina/);
+  assert.match(handleSubcommand({ action: 'persona', value: '' }, promptDir, { ...cleanEnv, RAINMAKER_PERSONA: 'valentino' }), /Value-Based Valentino/);
+  const promptMainOut = run('prompt.js', { session_id: 'DEF-P1', cwd: promptDir, prompt: '/rainmaker full' }, cleanEnv).hookSpecificOutput.additionalContext;
+  assert.match(promptMainOut, /Value-Based Valentina/);
 });
 
 test('multi-harness installer coexistence: Claude known_marketplaces + extraKnownMarketplaces, Codex config.toml, Grok mergeGrokEnabledPluginsToml', () => {
