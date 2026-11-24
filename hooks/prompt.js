@@ -7,6 +7,9 @@
 //   - "/rainmaker cutline [text]" views or appends/sets the explicit scope cutline in .rainmaker.json.
 //   - "/rainmaker budget [usd]" views or sets budgetCapUsd in .rainmaker.json.
 //   - "/rainmaker triage" (or "/rainmaker-triage") drains .rainmaker-inbox.jsonl, computes ValueScore, and promotes top items.
+//   - "/rainmaker spec [id]" (or "/rainmaker-spec [id]") emits a canonical [RAINMAKER-TASK] wire envelope.
+//   - "/rainmaker deliver <id> <acceptanceProof>" marks an approved backlog item delivered, resolves inbox, records vv_accepted GRPO, and syncs telemetry.
+//   - "/rainmaker memory [inspect|pin <id>|edit <id> <text>|forget <id>|reset]" (or "/rainmaker-memory ...") inspects or manages Unified $CREW_CONFIG_DIR 3-Tier Memory.
 //   - "/rainmaker roi" (or "/rainmaker-roi") computes token/dollar spend vs. verified outcomes in .rainmaker.json.
 //   - "/rainmaker crew" shows active 13-Persona Crew Universe peer stores.
 //   - "/rainmaker share [on|off]" toggles git sharing of .rainmaker.json.
@@ -26,10 +29,42 @@ const {
   readLedger,
   writeLedger,
   triageInbox,
+  deliverBacklogItem,
   computeRoiSummary,
   formatCrewContext,
   formatLedgerContext,
+  formatTaskEnvelope,
 } = require('./ledger');
+const {
+  inspectMemory,
+  pinMemory,
+  editMemory,
+  forgetMemory,
+  resetMemory,
+} = require('./memory');
+
+function parseMemoryArgs(rawArgs) {
+  const rest = String(rawArgs || '').trim();
+  if (!rest) return { action: 'memory', op: 'inspect', id: '', text: '' };
+  const tokens = rest.split(/\s+/);
+  const op = tokens[0].toLowerCase();
+  if (op === 'inspect') return { action: 'memory', op: 'inspect', id: '', text: '' };
+  if (op === 'reset') return { action: 'memory', op: 'reset', id: '', text: '' };
+  if (op === 'pin' || op === 'forget') {
+    return { action: 'memory', op, id: tokens[1] || '', text: '' };
+  }
+  if (op === 'edit') {
+    const afterOp = rest.slice(op.length).trim();
+    const m = afterOp.match(/^(\S+)(?:\s+([\s\S]+))?$/);
+    return {
+      action: 'memory',
+      op: 'edit',
+      id: m ? m[1] : '',
+      text: m && m[2] ? m[2].trim() : '',
+    };
+  }
+  return 'unknown';
+}
 
 function parseCommand(prompt) {
   const raw = String(prompt || '').trim();
@@ -37,6 +72,10 @@ function parseCommand(prompt) {
   if (/^(stop rainmaker|rainmaker off|val off)\b/.test(p)) return 'off';
   if (/^[/@$](?:rainmaker(?::rainmaker)?|val|valentino|valentina)-triage(?:\s|$)/i.test(raw)) return { action: 'triage' };
   if (/^[/@$](?:rainmaker(?::rainmaker)?|val|valentino|valentina)-roi(?:\s|$)/i.test(raw)) return { action: 'roi' };
+  const specAlias = raw.match(/^[/@$](?:rainmaker(?::rainmaker)?|val|valentino|valentina)-spec(?:\s+([\s\S]+))?$/i);
+  if (specAlias) return { action: 'spec', id: (specAlias[1] || '').trim().split(/\s+/)[0] || '' };
+  const memAlias = raw.match(/^[/@$](?:rainmaker(?::rainmaker)?|val|valentino|valentina)-memory(?:\s+([\s\S]+))?$/i);
+  if (memAlias) return parseMemoryArgs(memAlias[1] || '');
   if (/^[/@$]valentino(?:\s*)$/i.test(raw)) return { action: 'persona', value: 'valentino' };
   if (/^[/@$]valentina(?:\s*)$/i.test(raw)) return { action: 'persona', value: 'valentina' };
 
@@ -56,6 +95,9 @@ function parseCommand(prompt) {
     if (sub === 'triage') return { action: 'triage' };
     if (sub === 'roi') return { action: 'roi' };
     if (sub === 'crew') return { action: 'crew' };
+    if (sub === 'spec') return { action: 'spec', id: '' };
+    if (sub === 'deliver') return { action: 'deliver', id: '', acceptanceProof: '' };
+    if (sub === 'memory') return { action: 'memory', op: 'inspect', id: '', text: '' };
     if (sub === 'outcome') return { action: 'outcome', value: '' };
     if (sub === 'northstar') return { action: 'northstar', value: '' };
     if (sub === 'cutline') return { action: 'cutline', value: '' };
@@ -76,6 +118,17 @@ function parseCommand(prompt) {
   if (sub === 'triage') return { action: 'triage' };
   if (sub === 'roi') return { action: 'roi' };
   if (sub === 'crew') return { action: 'crew' };
+  if (sub === 'spec') return { action: 'spec', id: rest.slice(4).trim().split(/\s+/)[0] || '' };
+  if (sub === 'deliver') {
+    const after = rest.slice(7).trim();
+    const dm = after.match(/^(\S+)(?:\s+([\s\S]+))?$/);
+    return {
+      action: 'deliver',
+      id: dm ? dm[1] : '',
+      acceptanceProof: dm && dm[2] ? dm[2].trim() : '',
+    };
+  }
+  if (sub === 'memory') return parseMemoryArgs(rest.slice(6).trim());
   if (sub === 'share') {
     const mode = tokens[1].toLowerCase();
     return mode === 'on' || mode === 'off' ? { action: 'share', value: mode } : 'unknown';
@@ -149,11 +202,102 @@ function handleSubcommand(cmd, cwd, env = process.env) {
     return `RAINMAKER Inbox Triage complete: ${res.promoted.length} promoted to .rainmaker.json, ${res.deferred.length} deferred.\n${rows}\n\n${formatLedgerContext(cwd, env)}`;
   }
 
+  if (cmd.action === 'spec') {
+    const cfg = readLedger(cwd, env);
+    const backlog = (cfg && Array.isArray(cfg.approvedBacklog)) ? cfg.approvedBacklog : [];
+    let target = null;
+    if (cmd.id) {
+      const lower = cmd.id.toLowerCase();
+      target = backlog.find((b) => b && (b.id === cmd.id || String(b.id || '').toLowerCase() === lower));
+      if (!target) {
+        return `RAINMAKER spec: backlog item "${cmd.id}" not found in .rainmaker.json. Run /rainmaker triage or check approvedBacklog.`;
+      }
+    } else {
+      target = backlog.find((b) => b && b.status !== 'delivered' && b.status !== 'cut' && b.status !== 'deferred')
+        || backlog.find((b) => b && b.status !== 'delivered')
+        || backlog[0]
+        || null;
+    }
+
+    if (!target) {
+      if (cfg && cfg.activeOutcome) {
+        return formatTaskEnvelope({
+          id: 'VAL-01',
+          priority: 'P1',
+          budgetUsd: cfg.budgetCapUsd,
+          outcome: cfg.activeOutcome,
+          cutline: cfg.cutline,
+        });
+      }
+      return 'RAINMAKER spec: no approved backlog item or activeOutcome found in .rainmaker.json. Set one with /rainmaker outcome <text> or run /rainmaker triage.';
+    }
+
+    return formatTaskEnvelope({
+      id: target.id,
+      priority: target.priority,
+      budgetUsd: cfg ? cfg.budgetCapUsd : 25.0,
+      assignedTo: target.assignedTo,
+      outcome: target.title,
+      cutline: cfg && Array.isArray(cfg.cutline) && cfg.cutline.length ? cfg.cutline : undefined,
+      acceptanceProof: target.acceptanceProof,
+    });
+  }
+
+  if (cmd.action === 'deliver') {
+    if (!cmd.id || !cmd.acceptanceProof) {
+      return 'RAINMAKER deliver failed: usage /rainmaker deliver <task-id> <acceptanceProof>. A non-empty acceptanceProof is required.';
+    }
+    try {
+      const res = deliverBacklogItem(cwd, cmd.id, cmd.acceptanceProof, { env });
+      return `RAINMAKER Outcome Delivered: ${res.item.id} ("${res.item.title}") marked delivered at ${res.item.deliveredAtIso}.\n` +
+        `Acceptance Proof: ${res.item.acceptanceProof} · Inbox Resolved: ${res.inboxResolved} · GRPO vv_accepted: ${res.grpoRecorded ? 'recorded' : 'skipped'}\n\n` +
+        `${formatLedgerContext(cwd, env)}`;
+    } catch (err) {
+      return `RAINMAKER deliver failed: ${err.message}`;
+    }
+  }
+
+  if (cmd.action === 'memory') {
+    try {
+      if (cmd.op === 'inspect') {
+        return inspectMemory({ env }).formatted;
+      }
+      if (cmd.op === 'pin') {
+        if (!cmd.id) return 'RAINMAKER memory pin requires a record id or skill slug: /rainmaker memory pin <id>.';
+        const updated = pinMemory(cmd.id, { env });
+        return updated
+          ? `RAINMAKER memory pinned: ${updated.id} [${updated.bucket}] ("${updated.summary.slice(0, 100)}"). Confirm in one short line.`
+          : `RAINMAKER memory: record "${cmd.id}" not found.`;
+      }
+      if (cmd.op === 'edit') {
+        if (!cmd.id || !cmd.text) return 'RAINMAKER memory edit requires an id and replacement text: /rainmaker memory edit <id> <text>.';
+        const updated = editMemory(cmd.id, cmd.text, { env });
+        return updated
+          ? `RAINMAKER memory updated: ${updated.id} [${updated.bucket}] -> "${updated.summary.slice(0, 100)}". Confirm in one short line.`
+          : `RAINMAKER memory: record "${cmd.id}" not found.`;
+      }
+      if (cmd.op === 'forget') {
+        if (!cmd.id) return 'RAINMAKER memory forget requires a record id or skill slug: /rainmaker memory forget <id>.';
+        const res = forgetMemory(cmd.id, { env });
+        return res.removed
+          ? `RAINMAKER memory forgotten: ${res.id} removed from ${res.bucket}. Confirm in one short line.`
+          : `RAINMAKER memory: record "${cmd.id}" not found.`;
+      }
+      if (cmd.op === 'reset') {
+        const res = resetMemory({ env });
+        return `RAINMAKER memory reset (${res.classification}): cleared ${res.removedFiles.length} file(s). Confirm in one short line.`;
+      }
+    } catch (err) {
+      return `RAINMAKER memory ${cmd.op} failed: ${err.message}`;
+    }
+    return 'RAINMAKER memory: use inspect, pin <id>, edit <id> <text>, forget <id>, or reset.';
+  }
+
   if (cmd.action === 'roi') {
     const roi = computeRoiSummary(cwd, env);
     return `RAINMAKER Outcome & Token ROI Scorecard:\n` +
       `Spend: $${roi.totalSpendUsd.toFixed(2)} / $${roi.budgetCapUsd.toFixed(2)} cap (${roi.withinBudget ? 'WITHIN BUDGET' : 'OVER BUDGET'}) · Cache Savings: $${roi.cacheSavingsUsd.toFixed(2)} · Agent Hours: ${roi.agentHours}h\n` +
-      `Outcomes Delivered: ${roi.deliveredCount} (${roi.pendingCount} pending) · Cost/Outcome: $${roi.costPerOutcomeUsd.toFixed(2)} · Net LOC: +${roi.linesAdded} / -${roi.linesRemoved}\n\n` +
+      `Outcomes Delivered: ${roi.deliveredCount} (${roi.pendingCount} pending) · Cost/Outcome: $${roi.costPerOutcomeUsd.toFixed(2)} · Net LOC: +${roi.linesAdded} / -${roi.linesRemoved} · VIBES Incidents: ${roi.vibesIncidents}\n\n` +
       `${formatLedgerContext(cwd, env)}`;
   }
 
@@ -196,7 +340,7 @@ async function main() {
   if (cmd === 'unknown') {
     emitContext(
       'UserPromptSubmit',
-      `RAINMAKER: unknown command or level. Use lite, full, paranoid, off, persona valentino|valentina, outcome <text>, cutline <text>, budget <usd>, triage, roi, crew, or share on|off. Level stays ${current}.`
+      `RAINMAKER: unknown command or level. Use lite, full, paranoid, off, persona valentino|valentina, outcome <text>, northstar <text>, cutline <text>, budget <usd>, triage, spec [id], deliver <id> <proof>, memory [inspect|pin|edit|forget|reset], roi, crew, or share on|off. Level stays ${current}.`
     );
     return;
   }
