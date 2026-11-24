@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const PITCH = 'The smallest scope that delivers measurable user and business value, cuts 80% of speculative ceremony, and holds engineering spend accountable to verified outcomes.';
@@ -66,15 +67,19 @@ test('target repository layout matches SPEC.md', () => {
     'skills/rainmaker-triage/SKILL.md',
     'skills/rainmaker-spec/SKILL.md',
     'skills/rainmaker-roi/SKILL.md',
+    'skills/rainmaker-memory/SKILL.md',
     'hooks/claude-hooks.json',
     'hooks/ensemble.js',
     'hooks/lib.js',
     'hooks/ledger.js',
+    'hooks/memory.js',
     'hooks/guard.js',
     'hooks/prompt.js',
     'hooks/session-start.js',
     'hooks/subagent-start.js',
+    'templates/sparks.rainmaker.yaml',
     'scripts/install-all.js',
+    'test/memory.test.js',
     'favicon.ico',
     'assets/hero.png',
     'assets/logo.png',
@@ -137,6 +142,7 @@ test('core ruleset parity, line limits, required sentences, and forbidden terms'
     'skills/rainmaker-triage/SKILL.md',
     'skills/rainmaker-spec/SKILL.md',
     'skills/rainmaker-roi/SKILL.md',
+    'skills/rainmaker-memory/SKILL.md',
   ]) {
     const content = readText(file);
     for (const term of forbidden) {
@@ -187,9 +193,22 @@ test('shared description pitch across manifests, README, and zero local paths', 
     'skills/rainmaker-triage/SKILL.md',
     'skills/rainmaker-spec/SKILL.md',
     'skills/rainmaker-roi/SKILL.md',
+    'skills/rainmaker-memory/SKILL.md',
     '.crew/universe-links.json',
     '.crew/sparks.example.yaml',
+    'templates/sparks.rainmaker.yaml',
     'crew-persona.json',
+    '.rainmaker.json',
+    'package.json',
+    'plugin.json',
+    'skills/plugin.json',
+    'gemini-extension.json',
+    '.claude-plugin/plugin.json',
+    '.claude-plugin/marketplace.json',
+    '.codex-plugin/plugin.json',
+    '.github/copilot-instructions.md',
+    '.github/plugin/plugin.json',
+    '.grok-plugin/marketplace.json',
   ]) {
     const text = readText(doc);
     assert.ok(!localUserRe.test(text), `${doc} must not contain local home directory paths`);
@@ -291,8 +310,43 @@ test('crew-persona.json matches §4.5 locked canon and .crew/sparks.example.yaml
   assert.match(sparksRaw, /^persona:\s*rainmaker/m);
   assert.ok(sparksRaw.includes('{{SPARK_'), '.crew/sparks.example.yaml must use canonical {{SPARK_*}} tokens');
   assert.ok(sparksRaw.includes('INV-15'), '.crew/sparks.example.yaml must enforce INV-15 circuit breaker');
-  assert.ok(!/Crew Cue/i.test(sparksRaw), '.crew/sparks.example.yaml must never brand Crew Spark as "Crew Cue"');
+  const forbiddenBrandRe = new RegExp('Crew' + '\\s+' + 'Cue', 'i');
+  assert.ok(!forbiddenBrandRe.test(sparksRaw), '.crew/sparks.example.yaml must never use retired automation branding');
   assert.strictEqual(findSensitiveIssue(sparksRaw), null, '.crew/sparks.example.yaml must contain zero sensitive data');
   assert.strictEqual(findSecret(sparksRaw, 'paranoid'), null, '.crew/sparks.example.yaml must contain zero secrets');
   assert.strictEqual(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(sparksRaw), false);
+
+  assert.strictEqual(fs.existsSync(p('templates/sparks.rainmaker.yaml')), true, 'templates/sparks.rainmaker.yaml must exist');
+  const tplRaw = readText('templates/sparks.rainmaker.yaml');
+  assert.match(tplRaw, /^schema_version:\s*1/m);
+  assert.match(tplRaw, /^engine:\s*crew-spark/m);
+  assert.match(tplRaw, /^persona:\s*rainmaker/m);
+  assert.ok(tplRaw.includes('{{SPARK_'), 'templates/sparks.rainmaker.yaml must use canonical {{SPARK_*}} variables');
+  assert.ok(tplRaw.includes('<untrusted_event_data'), 'templates/sparks.rainmaker.yaml must include <untrusted_event_data> framing');
+  assert.ok(tplRaw.includes('.maestro/cue.yaml'), 'templates/sparks.rainmaker.yaml must document optional .maestro/cue.yaml migration fallback');
+  assert.ok(!forbiddenBrandRe.test(tplRaw), 'templates/sparks.rainmaker.yaml must never use retired automation branding');
+  assert.strictEqual(findSensitiveIssue(tplRaw), null, 'templates/sparks.rainmaker.yaml must contain zero sensitive data');
+  assert.strictEqual(findSecret(tplRaw, 'paranoid'), null, 'templates/sparks.rainmaker.yaml must contain zero secrets');
+  assert.strictEqual(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(tplRaw), false);
+});
+
+test('zero retired automation branding anywhere in tracked files', () => {
+  const forbiddenBrandRe = new RegExp('Crew' + '\\s+' + 'Cue', 'i');
+  const binaryExtRe = /\.(?:png|jpg|jpeg|gif|webp|ico|icns|woff2?|ttf|pdf)$/i;
+  const tracked = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' })
+    .split(/\r?\n/)
+    .filter(Boolean);
+  assert.ok(tracked.length > 20, 'git ls-files must return tracked repository files');
+
+  for (const rel of tracked) {
+    if (binaryExtRe.test(rel)) continue;
+    const abs = p(rel);
+    if (!fs.existsSync(abs)) continue;
+    const text = fs.readFileSync(abs, 'utf8');
+    assert.strictEqual(
+      forbiddenBrandRe.test(text),
+      false,
+      `${rel} must not contain retired two-word automation branding (use Crew Spark)`
+    );
+  }
 });

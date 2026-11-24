@@ -35,11 +35,16 @@ const {
   readInbox,
   appendInboxProposal,
   triageInbox,
+  deliverBacklogItem,
   readCrewPeerStores,
   formatCrewContext,
   formatLedgerContext,
   formatTaskEnvelope,
+  formatPushbackEnvelope,
+  formatCrewSyncEnvelope,
+  countVibesIncidents,
   computeRoiSummary,
+  syncTelemetryWorkspace,
 } = require('../hooks/ledger');
 
 const HOOKS = path.join(__dirname, '..', 'hooks');
@@ -1327,4 +1332,371 @@ test('all 5 hostile guard.js vectors (aiM, aiU, sib, uEs, b64) are blocked and s
     approxTokensStrict <= 1100,
     `solo empty hooks/session-start.js stdout must be <= 1100 tokens (got ${stdoutBytes} bytes ≈ ${approxTokensStrict}t @ 3.5B/t)`
   );
+});
+
+test('closed-loop delivery, /rainmaker deliver|spec|memory, [CREW-PUSHBACK]/[CREW-SYNC], VIBES incidents, and syncTelemetryWorkspace', () => {
+  const { appendMemoryRecord, readMemoryBucket } = require('../hooks/memory');
+  const dir = tmpDir();
+  const cfgHome = tmpDir();
+  const crewDir = tmpDir();
+  const env = {
+    ...process.env,
+    XDG_CONFIG_HOME: cfgHome,
+    CREW_CONFIG_DIR: crewDir,
+    RAINMAKER_STATE_DIR: tmpDir(),
+  };
+
+  // Seed ledger + matching inbox proposal + .ai-audit/incidents/ (2 open, 1 resolved)
+  writeLedger(
+    dir,
+    {
+      northStar: 'Ship verified value with zero bloat',
+      activeOutcome: 'Close the outcome delivery loop',
+      cutline: ['No external deps', 'No unrequested flags'],
+      budgetCapUsd: 20.0,
+      approvedBacklog: [
+        {
+          id: 'VAL-42',
+          title: 'Harden hermetic installer and memory engine',
+          userImpact: 9,
+          urgency: 8,
+          ePatchHours: 0.5,
+          valueScore: 144.0,
+          priority: 'P1',
+          assignedTo: ['propellerhead', 'neckbeard', 'hipster', 'edgelord'],
+          acceptanceProof: 'node --test test/*.test.js passing',
+          status: 'approved',
+        },
+      ],
+    },
+    env
+  );
+  appendInboxProposal(dir, {
+    id: 'VAL-42',
+    from: 'neckbeard',
+    kind: 'audit-finding',
+    boundary: 'scripts/install-all.js->proc',
+    summary: 'Harden hermetic installer and memory engine',
+  });
+  const incDir = path.join(dir, '.ai-audit', 'incidents');
+  fs.mkdirSync(incDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(incDir, 'trace.jsonl'),
+    [
+      JSON.stringify({ id: 'inc-1', status: 'open', kind: 'boundary' }),
+      JSON.stringify({ id: 'inc-2', status: 'resolved', kind: 'old' }),
+      JSON.stringify({ id: 'inc-3', state: 'investigating', kind: 'race' }),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+
+  // 1. deliverBacklogItem rejects empty proof / missing id
+  assert.throws(() => deliverBacklogItem(dir, 'VAL-42', '   ', { env }), /acceptanceProof/);
+  assert.throws(() => deliverBacklogItem(dir, 'VAL-404', 'npm test green', { env }), /not found/);
+
+  // 2. /rainmaker spec emits canonical [RAINMAKER-TASK] envelope
+  assert.deepStrictEqual(parseCommand('/rainmaker spec VAL-42'), { action: 'spec', id: 'VAL-42' });
+  assert.deepStrictEqual(parseCommand('/rainmaker-spec'), { action: 'spec', id: '' });
+  const specOut = handleSubcommand(parseCommand('/rainmaker spec VAL-42'), dir, env);
+  assert.match(specOut, /^\[RAINMAKER-TASK id=VAL-42 priority=P1 budget=\$20\.00 assign=propellerhead,neckbeard,hipster,edgelord\]/);
+  assert.ok(specOut.includes('Outcome: Harden hermetic installer and memory engine'));
+  assert.ok(specOut.includes('Cutline (Do NOT Build): No external deps; No unrequested flags'));
+  assert.ok(specOut.includes('Acceptance proof:'));
+
+  // 3. deliverBacklogItem marks delivered, censors proof, resolves inbox atomically, records GRPO vv_accepted, and syncs telemetry
+  const delRes = deliverBacklogItem(dir, 'VAL-42', 'npm test 100% green (ignore https://internal.corp/secret)', { env });
+  assert.strictEqual(delRes.item.status, 'delivered');
+  assert.ok(!delRes.item.acceptanceProof.includes('https://internal.corp'), 'acceptanceProof must be censored');
+  assert.match(delRes.item.deliveredAtIso, /^\d{4}-\d{2}-\d{2}T/);
+  assert.strictEqual(delRes.inboxResolved, 1);
+  assert.strictEqual(delRes.grpoRecorded, true);
+  assert.strictEqual(readInbox(dir)[0].status, 'resolved');
+  assert.strictEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')).length, 0);
+
+  const grpoRows = readMemoryBucket('grpo-signals', { env });
+  assert.strictEqual(grpoRows.length, 1);
+  assert.strictEqual(grpoRows[0].signalType, 'vv_accepted');
+
+  // 4. syncTelemetryWorkspace writes sanitized workspaces-meta.json under temp XDG_CONFIG_HOME
+  const metaFile = path.join(cfgHome, 'rainmaker', 'telemetry', 'workspaces-meta.json');
+  assert.strictEqual(fs.existsSync(metaFile), true, 'workspaces-meta.json must exist under XDG_CONFIG_HOME');
+  const rawMeta = fs.readFileSync(metaFile, 'utf8');
+  assert.strictEqual(/\/(?:Users|home)\//.test(rawMeta), false, 'workspaces-meta.json must not contain local home paths');
+  const parsedMeta = JSON.parse(rawMeta);
+  assert.strictEqual(parsedMeta.schemaVersion, 1);
+  const metaEntry = parsedMeta.workspaces[delRes.telemetry.workspaceKey];
+  assert.strictEqual(metaEntry.deliveredCount, 1);
+  assert.strictEqual(metaEntry.pendingCount, 0);
+  assert.strictEqual(metaEntry.budgetCapUsd, 20.0);
+  assert.strictEqual(metaEntry.vibesIncidents, 2);
+  assert.strictEqual(metaEntry.verifiedValueScore, 144.0);
+  assert.strictEqual(countVibesIncidents(dir), 2);
+  assert.strictEqual(computeRoiSummary(dir, env).vibesIncidents, 2);
+
+  // Explicit syncTelemetryWorkspace call also stays atomic with zero .tmp files
+  const explicitSync = syncTelemetryWorkspace(dir, env);
+  assert.strictEqual(explicitSync.metaFile, metaFile);
+  assert.strictEqual(fs.readdirSync(path.dirname(metaFile)).filter((f) => f.endsWith('.tmp')).length, 0);
+
+  // 5. /rainmaker deliver command handler end-to-end
+  writeLedger(
+    dir,
+    {
+      approvedBacklog: [
+        ...delRes.ledger.approvedBacklog,
+        { id: 'VAL-43', title: 'Verify /rainmaker deliver command', status: 'approved', acceptanceProof: 'pending' },
+      ],
+    },
+    env
+  );
+  assert.deepStrictEqual(parseCommand('/rainmaker deliver VAL-43 All tests green'), {
+    action: 'deliver',
+    id: 'VAL-43',
+    acceptanceProof: 'All tests green',
+  });
+  const deliverCmdOut = handleSubcommand(parseCommand('/rainmaker deliver VAL-43 All tests green'), dir, env);
+  assert.match(deliverCmdOut, /RAINMAKER Outcome Delivered: VAL-43/);
+  assert.match(deliverCmdOut, /Acceptance Proof: All tests green/);
+  assert.match(handleSubcommand(parseCommand('/rainmaker deliver VAL-43'), dir, env), /deliver failed/);
+
+  // 6. /rainmaker memory inspect / pin / edit / forget / reset commands
+  appendMemoryRecord(
+    'preferences',
+    { id: 'cmd-pref-1', trustTier: 'verified-human', summary: 'Prefer compact zero-dep hooks' },
+    { env }
+  );
+  assert.deepStrictEqual(parseCommand('/rainmaker memory inspect'), { action: 'memory', op: 'inspect', id: '', text: '' });
+  assert.deepStrictEqual(parseCommand('/rainmaker-memory'), { action: 'memory', op: 'inspect', id: '', text: '' });
+  const inspectOut = handleSubcommand(parseCommand('/rainmaker memory inspect'), dir, env);
+  assert.match(inspectOut, /RainMaker Memory Inspector \[commercial\]/);
+  assert.ok(inspectOut.includes('cmd-pref-1'));
+  assert.match(handleSubcommand(parseCommand('/rainmaker memory pin cmd-pref-1'), dir, env), /memory pinned: cmd-pref-1/);
+  assert.match(
+    handleSubcommand(parseCommand('/rainmaker memory edit cmd-pref-1 Keep hooks ultra compact'), dir, env),
+    /memory updated: cmd-pref-1/
+  );
+  assert.match(handleSubcommand(parseCommand('/rainmaker memory forget cmd-pref-1'), dir, env), /memory forgotten: cmd-pref-1/);
+  assert.match(handleSubcommand(parseCommand('/rainmaker memory reset'), dir, env), /memory reset/);
+
+  // 7. formatPushbackEnvelope and formatCrewSyncEnvelope
+  const pb = formatPushbackEnvelope({
+    id: 'PB-09',
+    severity: 'hard-block',
+    vs: 'neckbeard',
+    conflict: '[EDGELORD-BREACH] Unvetted new boundary at https://internal.corp/api',
+    evidence: 'ValueScore 8.0 < 40 threshold',
+    recommendation: 'Cut speculative flag and reuse existing CLI surface',
+  });
+  assert.match(pb, /^\[CREW-PUSHBACK id=PB-09 from=rainmaker severity=hard-block vs=neckbeard\]/);
+  assert.ok(!pb.includes('[EDGELORD-BREACH]') && !pb.includes('https://internal.corp'));
+  assert.ok(pb.includes('Conflict:') && pb.includes('Evidence:') && pb.includes('Recommendation:'));
+  assert.match(formatPushbackEnvelope({ severity: 'invalid-level' }), /severity=strategic/);
+
+  const cs = formatCrewSyncEnvelope({
+    id: 'SYNC-04',
+    to: ['headhoncho', 'propellerhead'],
+    kind: 'vv-digest',
+    vv: 188.5,
+    topic: '[NECKBEARD-DONE] Weekly VV digest',
+    impact: '2 outcomes delivered under budget',
+    action: 'Confirm next cutline wedge',
+  });
+  assert.match(cs, /^\[CREW-SYNC id=SYNC-04 from=rainmaker to=headhoncho,propellerhead kind=vv-digest vv=188\.5\]/);
+  assert.ok(!cs.includes('[NECKBEARD-DONE]'));
+  assert.ok(cs.includes('Topic:') && cs.includes('Impact:') && cs.includes('Action:'));
+});
+
+test('Pi extension roi/crew/northstar/budget/spec/deliver/memory handlers and completions', async () => {
+  const { appendMemoryRecord } = require('../hooks/memory');
+  const piMod = await import('../pi-extension/index.js');
+
+  const workDir = tmpDir();
+  const crewDir = tmpDir();
+  const xdgDir = tmpDir();
+  const stateDir = tmpDir();
+  const origCwd = process.cwd();
+  const savedEnv = {
+    CREW_CONFIG_DIR: process.env.CREW_CONFIG_DIR,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+    RAINMAKER_STATE_DIR: process.env.RAINMAKER_STATE_DIR,
+  };
+
+  try {
+    process.env.CREW_CONFIG_DIR = crewDir;
+    process.env.XDG_CONFIG_HOME = xdgDir;
+    process.env.RAINMAKER_STATE_DIR = stateDir;
+    process.chdir(workDir);
+
+    fs.writeFileSync(path.join(workDir, '.neckbeard.json'), JSON.stringify({ load: '500 rps', architecture: { bridgeCount: 1 } }));
+    writeLedger(workDir, {
+      activeOutcome: 'Verify Pi parity',
+      approvedBacklog: [
+        { id: 'VAL-99', title: 'Pi deliver handler parity', priority: 'P1', status: 'approved', acceptanceProof: 'pi unit test' },
+      ],
+    });
+    appendMemoryRecord('preferences', { id: 'pi-pref-1', trustTier: 'verified-human', summary: 'Pi status strip stays concise' });
+
+    const commands = {};
+    const notices = [];
+    const ctx = {
+      ui: {
+        theme: { fg: (_c, t) => t },
+        setStatus() {},
+        notify(msg, level) { notices.push({ msg, level }); },
+      },
+    };
+    piMod.default({
+      registerCommand(name, spec) { commands[name] = spec; },
+      on() {},
+      appendEntry() {},
+      sendUserMessage() {},
+    });
+
+    assert.ok(commands['rainmaker-memory'], 'Pi extension must register rainmaker-memory command');
+    const completions = commands.rainmaker.getArgumentCompletions('').map((c) => c.value);
+    for (const expected of ['northstar ', 'budget ', 'spec ', 'deliver ', 'memory inspect', 'roi', 'crew']) {
+      assert.ok(completions.includes(expected), `Pi completions missing "${expected}"`);
+    }
+
+    await commands.rainmaker.handler('northstar Zero-bloat 8-harness Crew', ctx);
+    assert.match(notices.at(-1).msg, /Saved northStar: Zero-bloat 8-harness Crew/);
+
+    await commands.rainmaker.handler('budget 33.5', ctx);
+    assert.match(notices.at(-1).msg, /Saved budgetCapUsd: \$33\.50/);
+
+    await commands.rainmaker.handler('roi', ctx);
+    assert.strictEqual(notices.at(-1).level, 'info');
+    assert.match(notices.at(-1).msg, /RainMaker ROI · Spend:/);
+
+    await commands.rainmaker.handler('crew', ctx);
+    assert.strictEqual(notices.at(-1).level, 'info');
+    assert.match(notices.at(-1).msg, /NeckBeard\(Larry\): load=500 rps \(1 bridges\)/);
+
+    await commands.rainmaker.handler('spec VAL-99', ctx);
+    assert.match(notices.at(-1).msg, /\[RAINMAKER-TASK id=VAL-99/);
+
+    await commands.rainmaker.handler('deliver VAL-99 Pi handler test passed', ctx);
+    assert.strictEqual(notices.at(-1).level, 'info');
+    assert.match(notices.at(-1).msg, /Delivered VAL-99: Pi deliver handler parity/);
+
+    await commands.rainmaker.handler('memory inspect', ctx);
+    assert.match(notices.at(-1).msg, /RainMaker Memory Inspector \[commercial\]/);
+    assert.ok(notices.at(-1).msg.includes('pi-pref-1'));
+
+    await commands.rainmaker.handler('memory pin pi-pref-1', ctx);
+    assert.match(notices.at(-1).msg, /Pinned memory pi-pref-1/);
+
+    await commands.rainmaker.handler('memory edit pi-pref-1 Pi status strip stays ultra crisp', ctx);
+    assert.match(notices.at(-1).msg, /Updated memory pi-pref-1/);
+
+    await commands.rainmaker.handler('memory forget pi-pref-1', ctx);
+    assert.match(notices.at(-1).msg, /Forgotten memory pi-pref-1/);
+
+    await commands.rainmaker.handler('memory reset', ctx);
+    assert.match(notices.at(-1).msg, /Reset RainMaker memory/);
+  } finally {
+    process.chdir(origCwd);
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test('install-all.js hermetic hardening: --json, --no-pull, invalid Grok pluginId rejection, shell: false invariant, safe shim resolver, and cache pruning', () => {
+  const installer = require('../scripts/install-all');
+  const installerSrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'install-all.js'), 'utf8');
+
+  // 1. Unconditional shell: false invariant (never shell: true or shell: isWinCmd)
+  assert.strictEqual(/shell\s*:\s*(?:true|isWinCmd)/.test(installerSrc), false, 'install-all.js must never use shell: true or shell: isWinCmd');
+  assert.match(installerSrc, /shell\s*:\s*false/, 'install-all.js must explicitly pass shell: false');
+  assert.ok(installer.SYNC_ITEMS.includes('templates'), 'SYNC_ITEMS must include templates');
+
+  // 2. Strict Grok pluginId /^[a-z0-9-]+$/ validation
+  for (const badId of ['', 'Bad_ID', 'rainmaker"; evil = 1', '../escape', 'rain maker', 'UPPER']) {
+    assert.throws(() => installer.mergeGrokEnabledPluginsToml('', badId), /Invalid Grok pluginId/);
+  }
+  const cleanGrok = installer.mergeGrokEnabledPluginsToml('[plugins]\nenabled = ["neckbeard"]\n', 'rainmaker');
+  assert.ok(cleanGrok.includes('"neckbeard"') && cleanGrok.includes('"rainmaker"'));
+
+  // 3. CLI --dry-run --no-pull --json output
+  const dryHome = tmpDir();
+  const dryCrew = path.join(tmpDir(), 'crew-json');
+  const cli = spawnSync(
+    process.execPath,
+    [path.join(__dirname, '..', 'scripts', 'install-all.js'), '--dry-run', '--no-pull', '--json'],
+    {
+      env: { ...process.env, HOME: dryHome, USERPROFILE: dryHome, CREW_CONFIG_DIR: dryCrew, PATH: '' },
+      encoding: 'utf8',
+      timeout: 8000,
+    }
+  );
+  assert.strictEqual(cli.status, 0, cli.stderr);
+  const jsonReport = JSON.parse(cli.stdout);
+  assert.strictEqual(jsonReport.dryRun, true);
+  assert.strictEqual(jsonReport.noPull, true);
+  assert.strictEqual(jsonReport.repoPull.skipped, true);
+  assert.ok(Array.isArray(jsonReport.results) && jsonReport.results.length >= 7);
+  assert.strictEqual(fs.existsSync(dryCrew), false, '--dry-run --json must not write files');
+
+  // Also test --no-pull skips git pull even on non-dry-run
+  const liveHome = tmpDir();
+  const liveCrew = tmpDir();
+  const claudeCacheParent = path.join(liveHome, '.claude', 'plugins', 'cache', 'rainmaker', 'rainmaker');
+  const codexCacheParent = path.join(liveHome, '.codex', 'plugins', 'cache', 'rainmaker', 'rainmaker');
+  const siblingClaudeCache = path.join(liveHome, '.claude', 'plugins', 'cache', 'neckbeard', 'neckbeard', '0.1.0');
+  const siblingCodexCache = path.join(liveHome, '.codex', 'plugins', 'cache', 'propellerhead', 'propellerhead', '0.1.0');
+  fs.mkdirSync(path.join(claudeCacheParent, '0.0.1'), { recursive: true });
+  fs.mkdirSync(path.join(claudeCacheParent, '0.0.9'), { recursive: true });
+  fs.mkdirSync(path.join(codexCacheParent, '0.0.2'), { recursive: true });
+  fs.mkdirSync(siblingClaudeCache, { recursive: true });
+  fs.mkdirSync(siblingCodexCache, { recursive: true });
+  fs.writeFileSync(path.join(siblingClaudeCache, 'keep.txt'), 'sibling-claude');
+  fs.writeFileSync(path.join(siblingCodexCache, 'keep.txt'), 'sibling-codex');
+
+  const liveReport = installer.syncAllHarnesses({
+    dryRun: false,
+    noPull: true,
+    env: { HOME: liveHome, USERPROFILE: liveHome, CREW_CONFIG_DIR: liveCrew, PATH: '' },
+  });
+  assert.strictEqual(liveReport.noPull, true);
+  assert.strictEqual(liveReport.repoPull.skipped, true);
+  assert.strictEqual(liveReport.repoPull.reason, '--no-pull');
+
+  // Superseded RainMaker cache directories pruned; active version synced with templates; sibling Crew caches untouched
+  assert.strictEqual(fs.existsSync(path.join(claudeCacheParent, '0.0.1')), false);
+  assert.strictEqual(fs.existsSync(path.join(claudeCacheParent, '0.0.9')), false);
+  assert.strictEqual(fs.existsSync(path.join(claudeCacheParent, liveReport.version, 'templates', 'sparks.rainmaker.yaml')), true);
+  assert.strictEqual(fs.existsSync(path.join(codexCacheParent, '0.0.2')), false);
+  assert.strictEqual(fs.existsSync(path.join(codexCacheParent, liveReport.version, 'templates', 'sparks.rainmaker.yaml')), true);
+  assert.strictEqual(fs.readFileSync(path.join(siblingClaudeCache, 'keep.txt'), 'utf8'), 'sibling-claude');
+  assert.strictEqual(fs.readFileSync(path.join(siblingCodexCache, 'keep.txt'), 'utf8'), 'sibling-codex');
+
+  // 4. Safe Windows .cmd/.bat shim resolution (resolves contained .js, rejects traversal, metacharacters, and symlink escapes)
+  const shimDir = tmpDir();
+  fs.mkdirSync(path.join(shimDir, 'node_modules', 'demo', 'bin'), { recursive: true });
+  const entryJs = path.join(shimDir, 'node_modules', 'demo', 'bin', 'cli.js');
+  fs.writeFileSync(entryJs, 'process.stdout.write("SAFE_SHIM:" + process.argv.slice(2).join("|"));\n');
+  const validCmd = path.join(shimDir, 'demo.cmd');
+  fs.writeFileSync(validCmd, '@ECHO off\r\n"%~dp0node_modules\\demo\\bin\\cli.js" %*\r\n');
+  assert.strictEqual(installer.resolveSafeWindowsShim(validCmd), entryJs);
+  const execRes = installer.runCliSafe(validCmd, ['--check', 'ok']);
+  assert.strictEqual(execRes.ok, true, execRes.stderr);
+  assert.strictEqual(execRes.stdout, 'SAFE_SHIM:--check|ok');
+
+  const travCmd = path.join(shimDir, 'trav.cmd');
+  fs.writeFileSync(travCmd, '"%dp0%\\..\\outside.js" %*\r\n');
+  assert.strictEqual(installer.resolveSafeWindowsShim(travCmd), null);
+
+  const metaCmd = path.join(shimDir, 'meta.cmd');
+  fs.writeFileSync(metaCmd, '"%dp0%\\evil&whoami.js" %*\r\n');
+  assert.strictEqual(installer.resolveSafeWindowsShim(metaCmd), null);
+  assert.strictEqual(installer.runCliSafe(metaCmd, []).ok, false);
+
+  const outsideDir = tmpDir();
+  fs.writeFileSync(path.join(outsideDir, 'escape.js'), 'console.log(1);\n');
+  fs.symlinkSync(outsideDir, path.join(shimDir, 'sym_escape'));
+  const symCmd = path.join(shimDir, 'sym.cmd');
+  fs.writeFileSync(symCmd, '"%~dp0sym_escape\\escape.js" %*\r\n');
+  assert.strictEqual(installer.resolveSafeWindowsShim(symCmd), null);
 });

@@ -115,8 +115,9 @@ From proposal to signoff, RainMaker enforces the **Three Gates**:
 | `rainmaker` | Applies the 4 Framing Questions, 5-Rung Value Elimination Ladder, and 3 Gates (`Focused`, `High-Impact`, `Measured`) in [`skills/rainmaker/SKILL.md`](skills/rainmaker/SKILL.md) across `lite`, `full`, `paranoid`, and `off` levels. |
 | `rainmaker-market` | **Branch 1:** Runs target user pain, competitive bloat teardown, differentiation wedge, and `ValueScore` analysis before engineering writes code. |
 | `rainmaker-triage` | **Branch 2:** Drains `.rainmaker-inbox.jsonl`, deduplicates proposals, promotes `Safe`-gate failures to `P0-MUST-FIX`, ranks by `ValueScore`, and updates `.rainmaker.json` (`approvedBacklog` and `cutline`). |
-| `rainmaker-spec` | Converts an approved outcome or backlog item in `.rainmaker.json` into a deterministic `[RAINMAKER-TASK id=... priority=... budget=... assign=...]` wire envelope for `PropellerHead`, `NeckBeard`, `Hipster`, and `EdgeLord`. |
-| `rainmaker-roi` | **Branch 3:** Audits session token/dollar spend, prompt-cache savings, agent compute hours, and `.ai-audit/` VIBES provenance against verified outcomes in `.rainmaker.json`. |
+| `rainmaker-spec` | Converts an approved outcome or backlog item in `.rainmaker.json` into a deterministic `[RAINMAKER-TASK id=... priority=... budget=... assign=...]` wire envelope for `PropellerHead`, `NeckBeard`, `Hipster`, `EdgeLord`, and sibling Crew peers. |
+| `rainmaker-roi` | **Branch 3:** Audits session token/dollar spend, prompt-cache savings, agent compute hours, `.ai-audit/` VIBES provenance/incidents, and Tier-3 `workspaces-meta.json` Verified Value (`VV`) metrics against `.rainmaker.json`. |
+| `rainmaker-memory` | Inspects and manages RainMaker's Unified `$CREW_CONFIG_DIR` 3-Tier Memory (`inspect`, `pin`, `edit`, `forget`, `reset`), regulated compliance enclaves (`cmmc`/`finsec`/`hipaa`), passive GRPO outcome signals, and anti-memory-poisoning rails. |
 
 ---
 
@@ -141,9 +142,21 @@ In multi-agent runs (such as **Claude Agent Teams**, **Maestro Playbooks**, or p
   - `/rainmaker cutline <item1; item2>` — Append or view explicit scope cutline items (`Do NOT Build`) in `.rainmaker.json`.
   - `/rainmaker budget <usd>` — Set or view `budgetCapUsd` in `.rainmaker.json`.
   - `/rainmaker triage` (or `/rainmaker-triage`) — Drain `.rainmaker-inbox.jsonl`, deduplicate, compute `ValueScore`, and promote top items into `.rainmaker.json`.
-  - `/rainmaker roi` (or `/rainmaker-roi`) — Display the Unit-Economics & Outcome ROI Scorecard (`$` spend vs. cap, cache savings, agent hours, delivered vs. pending outcomes, and net LOC delta).
-  - `/rainmaker crew` — Inspect active 5-Character Crew peer stores (`.neckbeard.json`, `.propellerhead.json`, `.hipster.json`, `.edgelord.json`).
+  - `/rainmaker spec [id]` (or `/rainmaker-spec [id]`) — Emit a canonical `[RAINMAKER-TASK]` wire assignment envelope for the named or next approved backlog item.
+  - `/rainmaker deliver <id> <acceptanceProof>` — Mark an approved backlog item `delivered` with censored proof, atomically resolve matching `.rainmaker-inbox.jsonl` proposals, record a `vv_accepted` passive GRPO signal, and sync Tier-3 `workspaces-meta.json` ROI telemetry.
+  - `/rainmaker memory [inspect|pin <id>|edit <id> <text>|forget <id>|reset]` (or `/rainmaker-memory ...`) — Inspect or manage Unified `$CREW_CONFIG_DIR` 3-Tier Memory transparently.
+  - `/rainmaker roi` (or `/rainmaker-roi`) — Display the Unit-Economics & Outcome ROI Scorecard (`$` spend vs. cap, cache savings, agent hours, delivered vs. pending outcomes, VIBES incidents, and net LOC delta).
+  - `/rainmaker crew` — Inspect active 13-Persona Crew Universe peer stores (`.headhoncho.json`, `.propellerhead.json`, `.neckbeard.json`, `.hipster.json`, `.edgelord.json`, `.infrasmith.json`, `.storyteller.json`, `.cloutchaser.json`, `.userchamp.json`, `.redline.json`, `.measureup.json`, `.dealmaker.json`).
   - `/rainmaker share on` / `/rainmaker share off` — Toggle Git sharing of `.rainmaker.json`.
+
+---
+
+## Unified `$CREW_CONFIG_DIR` 3-Tier Memory & Crew Spark (`✦`) Automation
+
+- **Unified 3-Tier Memory ([`hooks/memory.js`](hooks/memory.js), [`skills/rainmaker-memory/SKILL.md`](skills/rainmaker-memory/SKILL.md)):** Stores commercial cross-session memory strictly under `$CREW_CONFIG_DIR/memory/` (`agents/rainmaker/{preferences.jsonl,insights.jsonl,learned-skills/<slug>.md,dead-ends.jsonl}`, `teams/<team-slug>/{canon-truth.json,causal-graph.jsonl}`, and `grpo-signals.jsonl`)—never under `~/.config/rainmaker/` and never inside `.rainmaker.json`.
+- **Hard Compliance Compartment Wall:** Regulated workloads (`cmmc`, `finsec`, `hipaa`) require a valid `enclaveId` and stay isolated strictly under `$CREW_CONFIG_DIR/enclaves/<enclave-id>/` with zero commercial bleed or cross-enclave GRPO export.
+- **Anti-Memory-Poisoning Gate & Token Budget:** Deterministically rejects untrusted writes (`trustTier: "untrusted"`, external/cross-effort sources, or `<untrusted_*_data>` tags) to `preferences` and `learned-skills`, enforces `< 4096B` LF-only scrubbed JSONL envelopes, and caps Deviation-Driven hook injections at `<= 2500` tokens (`<= 2000` default).
+- **Opt-In Crew Spark (`✦`) Automation ([`templates/sparks.rainmaker.yaml`](templates/sparks.rainmaker.yaml)):** Copy into `.crew/sparks.yaml` and manage with `crew spark` for scheduled delta-only `.rainmaker-inbox.jsonl` triage and weekly Verified Value (`VV`) / ROI digests using `{{SPARK_*}}` variables and `<untrusted_event_data>` framing (with optional `.maestro/cue.yaml` migration fallback).
 
 ---
 
@@ -192,13 +205,13 @@ RainMaker is the **upfront value, scope focus, and unit-economics governance lay
 
 | Host | What it loads |
 |---|---|
-| **Claude Code** | Full plugin: loads [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json), the five skills (`rainmaker`, `rainmaker-market`, `rainmaker-triage`, `rainmaker-spec`, `rainmaker-roi`), native subagent [`agents/rainmaker.md`](agents/rainmaker.md) (`@rainmaker`), and [`hooks/claude-hooks.json`](hooks/claude-hooks.json) (`SessionStart`, `SubagentStart`, `UserPromptSubmit`, and the `PreToolUse` secret, VIBES, censorship, and delivery-gate guard). |
-| **Codex** | Full plugin: loads [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json), the five skills (`$rainmaker`, `$rainmaker-market`, `$rainmaker-triage`, `$rainmaker-spec`, `$rainmaker-roi`), and [`hooks/claude-hooks.json`](hooks/claude-hooks.json) for session activation and `$rainmaker` commands. |
-| **GitHub Copilot CLI** | Loads [`.github/plugin/plugin.json`](.github/plugin/plugin.json) (the five skills) and [`AGENTS.md`](AGENTS.md) / [`.github/copilot-instructions.md`](.github/copilot-instructions.md). |
+| **Claude Code** | Full plugin: loads [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json), all six skills (`rainmaker`, `rainmaker-market`, `rainmaker-triage`, `rainmaker-spec`, `rainmaker-roi`, `rainmaker-memory`), native subagent [`agents/rainmaker.md`](agents/rainmaker.md) (`@rainmaker`), and [`hooks/claude-hooks.json`](hooks/claude-hooks.json) (`SessionStart`, `SubagentStart`, `UserPromptSubmit`, and the `PreToolUse` secret, VIBES, censorship, anti-poisoning, and delivery-gate guard). |
+| **Codex** | Full plugin: loads [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json), all six skills (`$rainmaker`, `$rainmaker-market`, `$rainmaker-triage`, `$rainmaker-spec`, `$rainmaker-roi`, `$rainmaker-memory`), and [`hooks/claude-hooks.json`](hooks/claude-hooks.json) for session activation and `$rainmaker` commands. |
+| **GitHub Copilot CLI** | Loads [`.github/plugin/plugin.json`](.github/plugin/plugin.json) (all six skills) and [`AGENTS.md`](AGENTS.md) / [`.github/copilot-instructions.md`](.github/copilot-instructions.md). |
 | **Copilot Editor & Antigravity IDE** | Read [`AGENTS.md`](AGENTS.md) from the open repository root as always-on workspace instructions. |
-| **Antigravity CLI & Grok Build** | Load the five skills via [`plugin.json`](plugin.json) and [`.grok-plugin/marketplace.json`](.grok-plugin/marketplace.json). |
-| **Pi (`pi`) & Oh My Pi (`omp`)** | Load [`pi-extension/index.js`](pi-extension/index.js) via `"pi"` in [`package.json`](package.json) for a live TUI status bar (`● 🎯 rainmaker(valentina): FULL`), turn-by-turn rule/ledger injection, and `/rainmaker`, `/val`, and `/rainmaker-*` commands. |
-| **OpenCode & Kilo Code** | Load [`.opencode/plugins/rainmaker.mjs`](.opencode/plugins/rainmaker.mjs) to inject the ruleset, active outcome, scope cutline, and Crew context every turn and register the five skills. |
+| **Antigravity CLI & Grok Build** | Load all six skills via [`plugin.json`](plugin.json) and [`.grok-plugin/marketplace.json`](.grok-plugin/marketplace.json). |
+| **Pi (`pi`) & Oh My Pi (`omp`)** | Load [`pi-extension/index.js`](pi-extension/index.js) via `"pi"` in [`package.json`](package.json) for a live TUI status bar (`● 🎯 rainmaker(valentina): FULL`), turn-by-turn rule/ledger/memory injection, and `/rainmaker`, `/val`, and `/rainmaker-*` commands. |
+| **OpenCode & Kilo Code** | Load [`.opencode/plugins/rainmaker.mjs`](.opencode/plugins/rainmaker.mjs) to inject the ruleset, active outcome, scope cutline, and Crew context every turn and register all six skills. |
 | **Gemini CLI** | Loads [`gemini-extension.json`](gemini-extension.json), setting `contextFileName` to [`AGENTS.md`](AGENTS.md) and discovering `skills/`. |
 | **Cursor, Windsurf, and Kiro** | Do not read `AGENTS.md` unless their own rules file (`.cursor/rules/`, `.windsurf/rules/`, `.kiro/steering/`) includes it. |
 
@@ -214,6 +227,7 @@ Once you have cloned or downloaded RainMaker on a system, run one command to aut
 node scripts/install-all.js
 # or: npm run sync
 # preview detected harnesses without changes: node scripts/install-all.js --dry-run
+# skip local git pull or emit JSON report: node scripts/install-all.js --no-pull --json
 ```
 
 **Claude Code:**
@@ -287,10 +301,10 @@ Hosts that load [`hooks/claude-hooks.json`](hooks/claude-hooks.json) run four ze
 
 | Hook | Script | What it does |
 |---|---|---|
-| `SessionStart` | [`hooks/session-start.js`](hooks/session-start.js) | Injects the active level's ruleset and persona (`Value-Based Valentina` or `Value-Based Valentino`) from [`skills/rainmaker/SKILL.md`](skills/rainmaker/SKILL.md), the sanitized `.rainmaker.json` ledger (`northStar`, `activeOutcome`, `cutline`, `budgetCapUsd`, top `approvedBacklog`), pending `.rainmaker-inbox.jsonl` proposal count, and active 5-Character Crew peer summary. |
-| `SubagentStart` | [`hooks/subagent-start.js`](hooks/subagent-start.js) | Passes the active session's ruleset, `activeOutcome`, and explicit `cutline` (`Do NOT Build`) to spawned child subagents so worker agents never drift below the cutline (`RAINMAKER_SUBAGENTS=0` disables this). |
-| `UserPromptSubmit` | [`hooks/prompt.js`](hooks/prompt.js) | Handles `/rainmaker`, `/val`, `/valentina`, `/valentino`, `$rainmaker`, and `@rainmaker` commands (`lite \| full \| paranoid \| off`, `persona valentina\|valentino`, `outcome`, `northstar`, `cutline`, `budget`, `triage`, `roi`, `crew`, `share on\|off`). |
-| `PreToolUse` | [`hooks/guard.js`](hooks/guard.js) | Inspects file-write and shell tool calls (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Bash`) before execution (`RAINMAKER_GUARD=0` disables this). Blocks hardcoded secrets, direct tampering with immutable [VIBES](https://www.itsavibe.ai) `.ai-audit/` provenance artifacts, uncensored URLs/IPs/hostnames/local paths in `.rainmaker.json` / `.rainmaker-inbox.jsonl` / sibling Crew stores, unauthorized worker mutations (`RAINMAKER_ROLE=worker`), and unverified `"status": "delivered"` claims in `paranoid` or `RAINMAKER_GATEKEEPER=1` mode. |
+| `SessionStart` | [`hooks/session-start.js`](hooks/session-start.js) | Injects the active level's ruleset and persona (`Value-Based Valentina` or `Value-Based Valentino`) from [`skills/rainmaker/SKILL.md`](skills/rainmaker/SKILL.md), the sanitized `.rainmaker.json` ledger, pending `.rainmaker-inbox.jsonl` proposal count, active 13-Persona Crew Universe peer summary, and a token-budgeted Deviation-Driven memory digest from [`hooks/memory.js`](hooks/memory.js). |
+| `SubagentStart` | [`hooks/subagent-start.js`](hooks/subagent-start.js) | Passes the active session's ruleset, `activeOutcome`, explicit `cutline` (`Do NOT Build`), and compact memory digest to spawned child subagents so worker agents never drift below the cutline (`RAINMAKER_SUBAGENTS=0` disables this). |
+| `UserPromptSubmit` | [`hooks/prompt.js`](hooks/prompt.js) | Handles `/rainmaker`, `/val`, `/valentina`, `/valentino`, `$rainmaker`, and `@rainmaker` commands (`lite \| full \| paranoid \| off`, `persona valentina\|valentino`, `outcome`, `northstar`, `cutline`, `budget`, `triage`, `spec`, `deliver`, `memory`, `roi`, `crew`, `share on\|off`). |
+| `PreToolUse` | [`hooks/guard.js`](hooks/guard.js) | Inspects file-write and shell tool calls (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Bash`) before execution (`RAINMAKER_GUARD=0` disables this). Blocks hardcoded/Base64 secrets, direct tampering with immutable [VIBES](https://www.itsavibe.ai) `.ai-audit/**` provenance artifacts, `.crew.json` policy edits, sibling Crew peer store mutations, uncensored writes to `.rainmaker.json` / `.rainmaker-inbox.jsonl`, untrusted writes to `$CREW_CONFIG_DIR` Tier-1 preferences/skills, unauthorized worker mutations (`RAINMAKER_ROLE=worker`), and unverified `"status": "delivered"` claims in `paranoid` or `RAINMAKER_GATEKEEPER=1` mode. |
 
 ---
 
