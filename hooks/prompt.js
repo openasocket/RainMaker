@@ -8,7 +8,7 @@
 //   - "/rainmaker budget [usd]" views or sets budgetCapUsd in .rainmaker.json.
 //   - "/rainmaker triage" (or "/rainmaker-triage") drains .rainmaker-inbox.jsonl, computes ValueScore, and promotes top items.
 //   - "/rainmaker roi" (or "/rainmaker-roi") computes token/dollar spend vs. verified outcomes in .rainmaker.json.
-//   - "/rainmaker crew" shows active 5-Character Crew peer stores.
+//   - "/rainmaker crew" shows active 13-Persona Crew Universe peer stores.
 //   - "/rainmaker share [on|off]" toggles git sharing of .rainmaker.json.
 
 const {
@@ -18,6 +18,7 @@ const {
   normalizeLevel,
   normalizePersona,
   personaLabel,
+  defaultPersona,
   emitContext,
   rules,
 } = require('./lib');
@@ -86,7 +87,7 @@ function handleSubcommand(cmd, cwd, env = process.env) {
   if (cmd.action === 'persona') {
     const cfg = readLedger(cwd, env);
     if (!cmd.value) {
-      const cur = (cfg && cfg.persona) || 'valentino';
+      const cur = (cfg && cfg.persona) || defaultPersona(env);
       return `RAINMAKER persona is currently ${personaLabel(cur)}. Toggle with /rainmaker persona valentino|valentina. Confirm in one short line.`;
     }
     const saved = writeLedger(cwd, { persona: cmd.value }, env);
@@ -157,8 +158,8 @@ function handleSubcommand(cmd, cwd, env = process.env) {
   }
 
   if (cmd.action === 'crew') {
-    const crewSummary = formatCrewContext(cwd) || 'No sibling Crew stores (.neckbeard.json, .propellerhead.json, .hipster.json, .edgelord.json) initialized in this workspace yet.';
-    return `RAINMAKER (Value Val) 5-Character Crew Status:\n${crewSummary}\n\n${formatLedgerContext(cwd, env)}`;
+    const crewSummary = formatCrewContext(cwd) || 'No sibling Crew Universe stores (.headhoncho.json, .propellerhead.json, .neckbeard.json, .hipster.json, .edgelord.json, etc.) initialized in this workspace yet.';
+    return `RAINMAKER (Value Val) Crew Universe Status:\n${crewSummary}\n\n${formatLedgerContext(cwd, env)}`;
   }
 
   if (cmd.action === 'share') {
@@ -185,7 +186,7 @@ async function main() {
   const cwd = input.cwd || process.cwd();
   const current = readLevel(id);
   const cfg = readLedger(cwd);
-  const persona = (cfg && cfg.persona) || 'valentino';
+  const persona = (cfg && cfg.persona) || defaultPersona();
 
   if (typeof cmd === 'object' && cmd.action) {
     emitContext('UserPromptSubmit', handleSubcommand(cmd, cwd));
