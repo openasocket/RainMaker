@@ -10,7 +10,7 @@
 //   lite/off (or RAINMAKER_GUARD=0): does nothing.
 
 const path = require('path');
-const { readInput, readLevel, configBase, recordGuardBlock, emitDeny } = require('./lib');
+const { readInput, readLevel, crewConfigDir, recordGuardBlock, emitDeny } = require('./lib');
 const {
   RAINMAKER_FILE,
   RAINMAKER_INBOX_FILE,
@@ -438,7 +438,7 @@ function findMemoryPoisoning(tool, input, env = process.env) {
   if (!rawPath) return null;
   const norm = normalizePosix(rawPath);
   const safeEnv = env || process.env;
-  const crewDir = normalizePosix(safeEnv.CREW_CONFIG_DIR || path.join(configBase(safeEnv), 'crew')).replace(/\/+$/, '');
+  const crewDir = normalizePosix(crewConfigDir(safeEnv)).replace(/\/+$/, '');
   const inCrewConfig = norm === crewDir || norm.startsWith(`${crewDir}/`);
   const targetsProtectedMemory =
     PROTECTED_MEMORY_REL_RE.test(norm) ||
