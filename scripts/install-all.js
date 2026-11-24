@@ -34,11 +34,16 @@ const SYNC_ITEMS = [
   'agents',
   'skills',
   'hooks',
+  'templates',
   'assets',
   'favicon.ico',
 ];
 
 const PERSONA_ID_RE = /^[a-z][a-z0-9-]{1,47}$/;
+const GROK_PLUGIN_ID_RE = /^[a-z0-9-]+$/;
+const SAFE_VERSION_RE = /^[A-Za-z0-9._+-]+$/;
+const SHIM_META_RE = /[;&|`$<>^!%*?{}\r\n\0]/;
+const MAX_SHIM_BYTES = 32768;
 const MAX_PERSONA_MANIFEST_BYTES = 32768;
 const MAX_PRESENCE_LINE_BYTES = 4095;
 
@@ -222,15 +227,93 @@ function findBinaryOnPath(binaryName, env = process.env) {
   return null;
 }
 
+function resolveSafeWindowsShim(binPath) {
+  if (typeof binPath !== 'string' || !/\.(cmd|bat)$/i.test(binPath)) return null;
+  let st;
+  try {
+    st = fs.lstatSync(binPath);
+  } catch {
+    return null;
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > MAX_SHIM_BYTES) return null;
+
+  let content;
+  try {
+    content = fs.readFileSync(binPath, 'utf8');
+  } catch {
+    return null;
+  }
+
+  const shimDir = path.resolve(path.dirname(binPath));
+  let realShimDir;
+  try {
+    realShimDir = fs.realpathSync(shimDir);
+  } catch {
+    realShimDir = shimDir;
+  }
+
+  // Extract quoted or whitespace-delimited tokens referencing a .js Node entrypoint.
+  const tokenRe = /"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'\r\n]+)/g;
+  let match;
+  while ((match = tokenRe.exec(content)) !== null) {
+    const rawToken = (match[1] || match[2] || match[3] || '').trim();
+    if (!rawToken || !/\.js$/i.test(rawToken)) continue;
+
+    // Strip standard Windows npm shim directory prefix (%dp0% or %~dp0) before checking metacharacters.
+    let rel = rawToken.replace(/^(?:%~dp0|%dp0%)[\\/]*/i, '');
+    if (!rel) continue;
+    if (SHIM_META_RE.test(rel)) continue;
+    if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rel)) continue;
+    if (/^(?:[\\/]|[A-Za-z]:)/.test(rel)) continue;
+
+    const normalizedRel = rel.replace(/\\/g, path.sep).replace(/\//g, path.sep);
+    const resolved = path.resolve(shimDir, normalizedRel);
+    if (!resolved.startsWith(shimDir + path.sep)) continue;
+
+    try {
+      const targetStat = fs.lstatSync(resolved);
+      const realTarget = fs.realpathSync(resolved);
+      if (!realTarget.startsWith(realShimDir + path.sep)) continue;
+      if (targetStat.isSymbolicLink()) {
+        if (!fs.statSync(realTarget).isFile()) continue;
+        return realTarget;
+      }
+      if (!targetStat.isFile()) continue;
+      return resolved;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 function runCliSafe(binPath, args, env = process.env, timeoutMs = 25000) {
-  if (!binPath || !Array.isArray(args)) return { ok: false, status: -1, stdout: '', stderr: 'invalid command' };
-  const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binPath);
-  const res = spawnSync(binPath, args, {
+  if (typeof binPath !== 'string' || !binPath || !Array.isArray(args)) {
+    return { ok: false, status: -1, stdout: '', stderr: 'invalid command' };
+  }
+
+  let execBin = binPath;
+  let execArgs = args;
+  if (/\.(cmd|bat)$/i.test(binPath)) {
+    const entryJs = resolveSafeWindowsShim(binPath);
+    if (!entryJs) {
+      return {
+        ok: false,
+        status: -1,
+        stdout: '',
+        stderr: 'refused unsafe or non-Node .cmd/.bat shim (shell: false enforced)',
+      };
+    }
+    execBin = process.execPath;
+    execArgs = [entryJs, ...args];
+  }
+
+  const res = spawnSync(execBin, execArgs, {
     cwd: ROOT,
     env,
     encoding: 'utf8',
     timeout: timeoutMs,
-    shell: isWinCmd,
+    shell: false,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   return {
@@ -238,6 +321,70 @@ function runCliSafe(binPath, args, env = process.env, timeoutMs = 25000) {
     status: res.status ?? -1,
     stdout: String(res.stdout || '').trim(),
     stderr: String(res.stderr || '').trim(),
+  };
+}
+
+function pruneSupersededCacheDirs(cacheParent, activeVersion) {
+  const pruned = [];
+  if (typeof cacheParent !== 'string' || !cacheParent) return pruned;
+  if (typeof activeVersion !== 'string' || !SAFE_VERSION_RE.test(activeVersion)) return pruned;
+
+  const resolvedParent = path.resolve(cacheParent);
+  // Strict safety guard: only prune inside a RainMaker-owned .../cache/rainmaker/rainmaker directory.
+  if (
+    path.basename(resolvedParent) !== 'rainmaker' ||
+    path.basename(path.dirname(resolvedParent)) !== 'rainmaker' ||
+    path.basename(path.dirname(path.dirname(resolvedParent))) !== 'cache'
+  ) {
+    return pruned;
+  }
+  if (!fs.existsSync(resolvedParent)) return pruned;
+
+  for (const ent of fs.readdirSync(resolvedParent, { withFileTypes: true })) {
+    if (ent.name === activeVersion) continue;
+    const subPath = path.resolve(resolvedParent, ent.name);
+    if (!subPath.startsWith(resolvedParent + path.sep)) continue;
+    try {
+      const st = fs.lstatSync(subPath);
+      if (st.isSymbolicLink()) {
+        fs.unlinkSync(subPath);
+        pruned.push(ent.name);
+      } else if (st.isDirectory()) {
+        fs.rmSync(subPath, { recursive: true, force: true });
+        pruned.push(ent.name);
+      }
+    } catch {
+      /* best-effort prune */
+    }
+  }
+  return pruned;
+}
+
+function maybePullRepo(rootDir = ROOT, opts = {}) {
+  if (opts.dryRun) {
+    return { attempted: false, pulled: false, skipped: true, reason: 'dry-run' };
+  }
+  if (opts.noPull) {
+    return { attempted: false, pulled: false, skipped: true, reason: '--no-pull' };
+  }
+  if (!fs.existsSync(path.join(rootDir, '.git'))) {
+    return { attempted: false, pulled: false, skipped: true, reason: 'not-a-git-repo' };
+  }
+  const env = opts.env || process.env;
+  if (env && env.PATH === '') {
+    return { attempted: false, pulled: false, skipped: true, reason: 'empty-path' };
+  }
+  const gitBin = findBinaryOnPath('git', env);
+  if (!gitBin) {
+    return { attempted: false, pulled: false, skipped: true, reason: 'git-not-found' };
+  }
+  const res = runCliSafe(gitBin, ['-C', rootDir, 'pull', '--ff-only'], env, 15000);
+  return {
+    attempted: true,
+    pulled: res.ok,
+    skipped: false,
+    status: res.status,
+    message: res.ok ? (res.stdout || 'up-to-date') : (res.stderr || 'git pull failed'),
   };
 }
 
@@ -263,6 +410,9 @@ function getLatestCommitSha() {
  * collapsing any duplicate `enabled = [...]` lines so sibling Crew plugins never overwrite each other.
  */
 function mergeGrokEnabledPluginsToml(tomlContent, pluginId) {
+  if (typeof pluginId !== 'string' || !GROK_PLUGIN_ID_RE.test(pluginId)) {
+    throw new Error(`Invalid Grok pluginId "${String(pluginId)}": must match ${GROK_PLUGIN_ID_RE}`);
+  }
   const text = String(tomlContent || '');
   if (!text.includes('[plugins]')) {
     return text.trimEnd() + `\n\n[plugins]\nenabled = ["${pluginId}"]\n`;
@@ -346,14 +496,7 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
     const cacheParent = path.join(pluginsRoot, 'cache', 'rainmaker', 'rainmaker');
     const targetCacheDir = path.join(cacheParent, version);
     copyTreeFiltered(ROOT, targetCacheDir);
-    if (fs.existsSync(cacheParent)) {
-      for (const sub of fs.readdirSync(cacheParent)) {
-        const subPath = path.join(cacheParent, sub);
-        if (sub !== version && fs.statSync(subPath).isDirectory()) {
-          copyTreeFiltered(ROOT, subPath);
-        }
-      }
-    }
+    const prunedClaude = pruneSupersededCacheDirs(cacheParent, version);
 
     const knownMpFile = path.join(pluginsRoot, 'known_marketplaces.json');
     try {
@@ -399,7 +542,9 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
         fs.writeFileSync(settingsFile, JSON.stringify(s, null, 2) + '\n');
       } catch {}
     }
-    actions.push(`cache & marketplaces synced -> v${version}`);
+    actions.push(
+      `cache & marketplaces synced -> v${version}${prunedClaude.length ? ` (pruned ${prunedClaude.length} old cache dir${prunedClaude.length === 1 ? '' : 's'})` : ''}`
+    );
   }
 
   return { harness: 'Claude Code', detected: true, binary: binPath || claudeRoot, action: actions.join(' · ') };
@@ -423,14 +568,7 @@ function syncCodex(binPath, home, version, opts) {
   if (fs.existsSync(codexRoot)) {
     const targetCacheDir = path.join(cacheParent, version);
     copyTreeFiltered(ROOT, targetCacheDir);
-    if (fs.existsSync(cacheParent)) {
-      for (const sub of fs.readdirSync(cacheParent)) {
-        const subPath = path.join(cacheParent, sub);
-        if (sub !== version && fs.statSync(subPath).isDirectory()) {
-          copyTreeFiltered(ROOT, subPath);
-        }
-      }
-    }
+    const prunedCodex = pruneSupersededCacheDirs(cacheParent, version);
 
     const codexConfig = path.join(codexRoot, 'config.toml');
     if (fs.existsSync(codexConfig)) {
@@ -458,7 +596,9 @@ function syncCodex(binPath, home, version, opts) {
       } catch {}
     }
 
-    actions.push(`cache & config.toml synced -> v${version}`);
+    actions.push(
+      `cache & config.toml synced -> v${version}${prunedCodex.length ? ` (pruned ${prunedCodex.length} old cache dir${prunedCodex.length === 1 ? '' : 's'})` : ''}`
+    );
   }
 
   return { harness: 'OpenAI Codex', detected: true, binary: binPath || codexRoot, action: actions.join(' · ') || `updated to v${version}` };
@@ -599,7 +739,10 @@ function syncPiAndOpenCode(bins, home, version, opts) {
 function syncAllHarnesses(options = {}) {
   const env = options.env || process.env;
   const dryRun = Boolean(options.dryRun);
+  const noPull = Boolean(options.noPull);
   const home = getHomeDir(env);
+
+  const repoPull = maybePullRepo(ROOT, { env, dryRun, noPull });
   const version = readCurrentVersion();
   const commitSha = getLatestCommitSha();
 
@@ -616,7 +759,7 @@ function syncAllHarnesses(options = {}) {
     kilo: findBinaryOnPath('kilo', env),
   };
 
-  const opts = { env, dryRun };
+  const opts = { env, dryRun, noPull };
   const results = [
     syncClaudeCode(bins.claude, home, version, commitSha, opts),
     syncCodex(bins.codex, home, version, opts),
@@ -633,14 +776,20 @@ function syncAllHarnesses(options = {}) {
     version,
     platform: `${process.platform} (${os.arch()})`,
     dryRun,
+    noPull,
+    repoPull,
     results,
     registry,
   };
 }
 
 function formatSyncReport(report) {
+  const flags = [];
+  if (report.dryRun) flags.push('DRY RUN');
+  if (report.noPull) flags.push('NO PULL');
+  const flagSuffix = flags.length ? ` · ${flags.join(' · ')}` : '';
   const lines = [
-    `RainMaker Multi-Harness Installer & Updater (v${report.version} · ${report.platform}${report.dryRun ? ' · DRY RUN' : ''})`,
+    `RainMaker Multi-Harness Installer & Updater (v${report.version} · ${report.platform}${flagSuffix})`,
     '─'.repeat(86),
   ];
   for (const r of report.results) {
@@ -651,6 +800,12 @@ function formatSyncReport(report) {
   lines.push('─'.repeat(86));
   const updatedCount = report.results.filter((r) => r.detected).length;
   lines.push(`  Harnesses updated : ${updatedCount} / ${report.results.length} compatible agent harnesses detected`);
+  if (report.repoPull) {
+    const pullSummary = report.repoPull.skipped
+      ? `skipped (${report.repoPull.reason})`
+      : (report.repoPull.pulled ? `ok (${report.repoPull.message})` : `failed (${report.repoPull.message})`);
+    lines.push(`  Local git pull    : ${pullSummary}`);
+  }
   if (report.registry) {
     lines.push(`  Presence registry : ${report.registry.action}`);
   }
@@ -660,9 +815,10 @@ function formatSyncReport(report) {
 if (require.main === module) {
   const args = process.argv.slice(2);
   const dryRun = args.includes('--dry-run');
+  const noPull = args.includes('--no-pull');
   const asJson = args.includes('--json');
 
-  const report = syncAllHarnesses({ dryRun });
+  const report = syncAllHarnesses({ dryRun, noPull });
   if (asJson) {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } else {
@@ -671,7 +827,13 @@ if (require.main === module) {
 }
 
 module.exports = {
+  SYNC_ITEMS,
+  GROK_PLUGIN_ID_RE,
   findBinaryOnPath,
+  resolveSafeWindowsShim,
+  runCliSafe,
+  pruneSupersededCacheDirs,
+  maybePullRepo,
   resolveCrewConfigDir,
   readAndValidatePersonaManifest,
   registerPersonaPresence,
