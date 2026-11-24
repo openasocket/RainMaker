@@ -123,11 +123,22 @@ test('core ruleset parity, line limits, required sentences, and forbidden terms'
     'End every reply with the value targeted, the scope cut, and the acceptance proof.',
     'A task that fixes an active trust-boundary breach or data-loss bug (`Safe` gate failure) bypasses ROI debate and is promoted immediately to `P0 Must Fix`.',
     'You are the **sole writer and gatekeeper** of `.rainmaker.json`.',
+    'DECISIONS.md',
+    'INV-LLM-07',
   ];
 
   for (const line of verbatim) {
     assert.ok(skillRaw.includes(line), `skills/rainmaker/SKILL.md missing: ${line}`);
     assert.ok(agents.includes(line), `AGENTS.md missing: ${line}`);
+  }
+
+  const specDoc = readText('skills/rainmaker-spec/SKILL.md');
+  for (const needle of ['DECISIONS.md', 'INV-LLM-07', '0 VV', 'PropellerHead', '20 min', '3` review rounds']) {
+    assert.ok(specDoc.includes(needle), `skills/rainmaker-spec/SKILL.md missing: ${needle}`);
+  }
+  const roiDoc = readText('skills/rainmaker-roi/SKILL.md');
+  for (const needle of ['DECISIONS.md', 'INV-LLM-07', '0 VV', 'PropellerHead', 'Local Control Plane', 'leadSpec', 'opsChecksAndTriage', 'VV/$']) {
+    assert.ok(roiDoc.includes(needle), `skills/rainmaker-roi/SKILL.md missing: ${needle}`);
   }
 
   const forbidden = [

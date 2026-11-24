@@ -359,7 +359,7 @@ export default function registerRainmakerPi(host) {
       if (cmd.type === 'roi') {
         const roi = computeRoiSummary(cwd);
         ctx?.ui?.notify?.(
-          `RainMaker ROI · Spend: $${roi.totalSpendUsd.toFixed(2)} / $${roi.budgetCapUsd.toFixed(2)} (${roi.withinBudget ? 'WITHIN' : 'OVER'}) · Delivered: ${roi.deliveredCount} (${roi.pendingCount} pending) · Cost/Outcome: $${roi.costPerOutcomeUsd.toFixed(2)} · VIBES Incidents: ${roi.vibesIncidents}`,
+          `RainMaker ROI · Spend: $${roi.totalSpendUsd.toFixed(2)} / $${roi.budgetCapUsd.toFixed(2)} (${roi.withinBudget ? 'WITHIN' : 'OVER'}) · Delivered: ${roi.deliveredCount} (${roi.pendingCount} pending) · VV/$: ${roi.vvPerDollar} · Local $0: ${roi.localControlPlaneTokens}t (saved ${roi.harnessTokensSaved}t) · Churn 0VV: ${roi.churnCappedCount} · Cost/Outcome: $${roi.costPerOutcomeUsd.toFixed(2)} · VIBES Incidents: ${roi.vibesIncidents}`,
           'info'
         );
         return;

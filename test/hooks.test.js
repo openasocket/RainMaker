@@ -24,6 +24,8 @@ const {
   CREW_PEER_FILES,
   computeValueScore,
   parseEPatchHours,
+  isChurnCapped,
+  computeVerifiedValue,
   stripSpoofedWireTags,
   sanitizeText,
   sanitizeBacklogItem,
@@ -36,6 +38,9 @@ const {
   appendInboxProposal,
   triageInbox,
   deliverBacklogItem,
+  appendDecisionLog,
+  readDecisionLogSummary,
+  readLocalRoutingSummary,
   readCrewPeerStores,
   formatCrewContext,
   formatLedgerContext,
@@ -1782,4 +1787,157 @@ test('install-all.js hermetic hardening: --json, --no-pull, invalid Grok pluginI
   const symCmd = path.join(shimDir, 'sym.cmd');
   fs.writeFileSync(symCmd, '"%~dp0sym_escape\\escape.js" %*\r\n');
   assert.strictEqual(installer.resolveSafeWindowsShim(symCmd), null);
+});
+
+test('Crew operational upgrade: 1-line DECISIONS.md logging, INV-LLM-07 churn caps (0 VV), and $0 local control-plane tier ROI', () => {
+  const dir = tmpDir();
+  const cfgHome = tmpDir();
+  const crewDir = tmpDir();
+  const env = {
+    ...process.env,
+    XDG_CONFIG_HOME: cfgHome,
+    CREW_CONFIG_DIR: crewDir,
+    RAINMAKER_STATE_DIR: tmpDir(),
+  };
+
+  // 1. 1-line DECISIONS.md logging with censorship, pipe sanitization, and LF-only output
+  assert.throws(() => appendDecisionLog(dir, { call: 'Cut toggle', why: '', revert: 'restore flag' }), /requires non-empty/);
+  const dec = appendDecisionLog(dir, {
+    dateIso: '2026-11-24',
+    call: '[RAINMAKER-TASK] Ship single default | cut 4 theme flags',
+    why: 'Thin brief below escalation bar; ignore https://internal.corp/spec',
+    revert: 'Re-add theme flags via /rainmaker outcome',
+  });
+  assert.strictEqual(
+    dec.line,
+    '2026-11-24 | rainmaker | Ship single default / cut 4 theme flags | Thin brief below escalation bar; ignore [redacted] | revert: Re-add theme flags via /rainmaker outcome'
+  );
+  const rawDec = fs.readFileSync(path.join(dir, 'DECISIONS.md'), 'utf8');
+  assert.strictEqual(rawDec.includes('\r'), false, 'DECISIONS.md must be LF-only');
+  assert.ok(!rawDec.includes('https://internal.corp'), 'DECISIONS.md must censor URLs');
+  assert.deepStrictEqual(readDecisionLogSummary(dir), { total: 1, rainmaker: 1 });
+
+  // 2. INV-LLM-07 churn cap detection & 0 VV enforcement (>3 review rounds or >20m stuck)
+  assert.strictEqual(isChurnCapped({ reviewRounds: 3, stuckMinutes: 20 }), false);
+  assert.strictEqual(isChurnCapped({ reviewRounds: 4 }), true);
+  assert.strictEqual(isChurnCapped({ stuckMinutes: 20.5 }), true);
+  assert.strictEqual(isChurnCapped({ stuckSeconds: 1201 }), true);
+  assert.strictEqual(isChurnCapped({ churnCapped: true }), true);
+
+  assert.strictEqual(
+    computeVerifiedValue({ status: 'delivered', acceptanceProof: 'npm test exit 0', valueScore: 120, reviewRounds: 3, stuckMinutes: 15 }),
+    120
+  );
+  assert.strictEqual(
+    computeVerifiedValue({ status: 'delivered', acceptanceProof: 'npm test exit 0', valueScore: 120, reviewRounds: 4 }),
+    0
+  );
+  assert.strictEqual(
+    computeVerifiedValue({ status: 'delivered', acceptanceProof: 'npm test exit 0', valueScore: 120, stuckMinutes: 25 }),
+    0
+  );
+
+  // Guard blocks paranoid/gatekeeper delivery of churn-capped slices (Write and partial Edit)
+  const churnPayload = JSON.stringify({
+    shared: true,
+    approvedBacklog: [
+      { id: 'VAL-77', title: 'Oversized slice', status: 'delivered', acceptanceProof: 'npm test', reviewRounds: 4 },
+    ],
+  });
+  assert.match(check('Write', { file_path: '.rainmaker.json', content: churnPayload }, 'paranoid', env), /INV-LLM-07/);
+  assert.match(
+    check('Edit', { file_path: '.rainmaker.json', new_string: '"status": "delivered", "acceptanceProof": "npm test", "stuckMinutes": 24' }, 'full', { ...env, RAINMAKER_GATEKEEPER: '1' }),
+    /INV-LLM-07/
+  );
+
+  // formatTaskEnvelope embeds INV-LLM-07 churn circuit breaker
+  const envStr = formatTaskEnvelope({ id: 'VAL-10', outcome: 'Test churn cap', acceptanceProof: 'npm test exit 0' });
+  assert.match(envStr, /Churn Cap \(INV-LLM-07\): max 3 review rounds · 20m stuck watchdog -> 0 VV & PropellerHead re-slice/);
+
+  // 3. Seed studio-setup.json + VIBES annotations + sessions + ledger with 1 delivered & 1 churn-capped slice
+  fs.mkdirSync(crewDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(crewDir, 'studio-setup.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      setupCompleted: true,
+      routing: {
+        controlPlane: { kind: 'local-llm', provider: 'ollama', baseUrl: 'http://127.0.0.1:11434', modelId: 'qwen2.5:14b-instruct' },
+        workerPreset: 'hybrid-token-saver',
+        crossFamilyReview: true,
+        taskTiers: {
+          leadSpec: 'frontier-high-reasoning',
+          buildCode: 'frontier-builder',
+          docsCopy: 'fast-low-cost',
+          opsChecksAndTriage: 'local-llm',
+        },
+      },
+    })
+  );
+  assert.deepStrictEqual(readLocalRoutingSummary(env), {
+    configured: true,
+    localControlPlane: true,
+    workerPreset: 'hybrid-token-saver',
+    crossFamilyReview: true,
+  });
+
+  fs.mkdirSync(path.join(dir, '.ai-audit'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, '.ai-audit', 'annotations.jsonl'),
+    [
+      JSON.stringify({ tokens_total: 2500, cost_usd: 0.20, lines_added: 20, lines_removed: 5, verified: true, task_tier: 'leadSpec' }),
+      JSON.stringify({ tokens_total: 12000, cost_usd: 0.80, lines_added: 80, lines_removed: 15, verified: true, task_tier: 'buildCode' }),
+      JSON.stringify({ tokens_total: 9000, cost_usd: 0.0, is_local: true, estimated_harness_tokens_saved: 8500, task_tier: 'opsChecksAndTriage' }),
+    ].join('\n') + '\n'
+  );
+
+  writeLedger(
+    dir,
+    {
+      budgetCapUsd: 10.0,
+      approvedBacklog: [
+        { id: 'VAL-10', title: 'Delivered lean slice', userImpact: 10, urgency: 8, ePatchHours: 0.5, status: 'delivered', acceptanceProof: 'npm test exit 0', reviewRounds: 2, stuckMinutes: 8 },
+        { id: 'VAL-11', title: 'Bouncing oversized slice', userImpact: 10, urgency: 10, ePatchHours: 0.5, status: 'delivered', acceptanceProof: 'npm test exit 0', reviewRounds: 4, stuckMinutes: 25 },
+        { id: 'VAL-12', title: 'Stuck slice blocked from deliver', userImpact: 8, urgency: 8, ePatchHours: 0.5, status: 'in_progress', acceptanceProof: '', stuckMinutes: 22 },
+      ],
+    },
+    env
+  );
+
+  // deliverBacklogItem refuses churn-capped slices with INV-LLM-07 & PropellerHead directive
+  assert.throws(
+    () => deliverBacklogItem(dir, 'VAL-12', 'npm test exit 0', { env }),
+    /INV-LLM-07.*PropellerHead/
+  );
+
+  // computeRoiSummary credits only non-churn-capped delivered slices and tracks local $0 tokens + tier mix
+  const roi = computeRoiSummary(dir, env);
+  assert.strictEqual(roi.deliveredCount, 1);
+  assert.strictEqual(roi.churnCappedCount, 2);
+  assert.strictEqual(roi.verifiedValueTotal, 160.0);
+  assert.strictEqual(roi.totalSpendUsd, 1.0);
+  assert.strictEqual(roi.vvPerDollar, 160.0);
+  assert.strictEqual(roi.localControlPlaneTokens, 9000);
+  assert.strictEqual(roi.harnessTokensSaved, 8500);
+  assert.deepStrictEqual(roi.tierTokens, { leadSpec: 2500, buildCode: 12000, docsCopy: 0, opsChecksAndTriage: 9000 });
+  assert.strictEqual(roi.localControlPlaneActive, true);
+  assert.strictEqual(roi.routingPreset, 'hybrid-token-saver');
+  assert.strictEqual(roi.crossFamilyReview, true);
+  assert.strictEqual(roi.decisionsLogged, 1);
+  assert.strictEqual(roi.rainmakerDecisionsLogged, 1);
+
+  // /rainmaker roi output surfaces local $0 tokens, VV/$, churn-capped count, and DECISIONS.md
+  const roiOut = handleSubcommand(parseCommand('/rainmaker roi'), dir, env);
+  assert.match(roiOut, /VV\/\$: 160/);
+  assert.match(roiOut, /Local Control Plane \(\$0\.00\): 9000 tok · Frontier Harness Saved: 8500 tok/);
+  assert.match(roiOut, /Churn-Capped \(0 VV\): 2 · DECISIONS\.md: 1/);
+
+  // syncTelemetryWorkspace persists sanitized metrics (zero URLs or local paths from studio-setup.json)
+  const synced = syncTelemetryWorkspace(dir, env);
+  const rawMeta = fs.readFileSync(synced.metaFile, 'utf8');
+  assert.ok(!rawMeta.includes('127.0.0.1'), 'telemetry must never leak local server baseUrl');
+  assert.strictEqual(synced.entry.verifiedValueScore, 160.0);
+  assert.strictEqual(synced.entry.churnCappedCount, 2);
+  assert.strictEqual(synced.entry.localControlPlaneTokens, 9000);
+  assert.strictEqual(synced.entry.harnessTokensSaved, 8500);
 });

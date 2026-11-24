@@ -9,13 +9,16 @@ const os = require('os');
 const path = require('path');
 const { createHash } = require('crypto');
 const { execFileSync } = require('child_process');
-const { normalizePersona, personaLabel, defaultPersona, configBase, writeAtomic } = require('./lib');
+const { normalizePersona, personaLabel, defaultPersona, configBase, crewConfigDir, writeAtomic } = require('./lib');
 const { CREW_PIPELINE_ORDER, CREW_STORE_FILES, getMergedPersonaCatalog } = require('./ensemble');
 
 const CONTEXT_BUDGET = Number(process.env.RAINMAKER_CONTEXT_CHARS || 1200);
 const MAX_INBOX_LINE_BYTES = 4095;
 const RAINMAKER_FILE = '.rainmaker.json';
 const RAINMAKER_INBOX_FILE = '.rainmaker-inbox.jsonl';
+const DECISIONS_FILE = 'DECISIONS.md';
+const MAX_REVIEW_ROUNDS = 3;
+const STUCK_TIMEOUT_MINUTES = 20;
 
 const CREW_PEER_FILES = Object.freeze(
   CREW_PIPELINE_ORDER.reduce((acc, id) => {
@@ -247,6 +250,30 @@ function priorityFromScore(score, isSafe = false) {
   return 'DEFER';
 }
 
+// INV-LLM-07: Slices exceeding max 3 builder<->reviewer rounds or stuck >20 min earn 0 VV
+// and must trigger PropellerHead to re-slice smaller instead of burning frontier retries.
+function isChurnCapped(item = {}) {
+  if (!item || typeof item !== 'object') return false;
+  if (item.churnCapped === true) return true;
+  const rounds = Number(item.reviewRounds);
+  if (Number.isFinite(rounds) && rounds > MAX_REVIEW_ROUNDS) return true;
+  const stuckMins = Number(item.stuckMinutes);
+  if (Number.isFinite(stuckMins) && stuckMins > STUCK_TIMEOUT_MINUTES) return true;
+  const stuckSecs = Number(item.stuckSeconds);
+  if (Number.isFinite(stuckSecs) && stuckSecs > STUCK_TIMEOUT_MINUTES * 60) return true;
+  return false;
+}
+
+function computeVerifiedValue(item = {}) {
+  if (!item || typeof item !== 'object') return 0;
+  if (item.status !== 'delivered') return 0;
+  if (item.verified === false) return 0;
+  if (!String(item.acceptanceProof || '').trim()) return 0;
+  if (isChurnCapped(item)) return 0;
+  const score = Number(item.valueScore);
+  return Number.isFinite(score) && score > 0 ? Math.min(9999, +score.toFixed(2)) : 0;
+}
+
 function sanitizeBacklogItem(item = {}, index = 0, env = process.env) {
   const isSafe = Boolean(item.isSafeGateFailure || item.priority === 'P0-MUST-FIX' || item.priority === 'P0');
   const userImpact = Math.min(10, Math.max(1, Number(item.userImpact) || (isSafe ? 10 : 7)));
@@ -265,6 +292,12 @@ function sanitizeBacklogItem(item = {}, index = 0, env = process.env) {
   const deliveredAtIso = item.deliveredAtIso
     ? sanitizeText(String(item.deliveredAtIso), 40)
     : undefined;
+  const reviewRounds = item.reviewRounds !== undefined && Number.isFinite(Number(item.reviewRounds)) && Number(item.reviewRounds) >= 0
+    ? Math.floor(Number(item.reviewRounds))
+    : undefined;
+  const stuckMinutes = item.stuckMinutes !== undefined && Number.isFinite(Number(item.stuckMinutes)) && Number(item.stuckMinutes) >= 0
+    ? +Number(item.stuckMinutes).toFixed(2)
+    : undefined;
 
   return {
     id: sanitizeText(String(item.id || `VAL-${String(index + 1).padStart(2, '0')}`), 32),
@@ -278,6 +311,9 @@ function sanitizeBacklogItem(item = {}, index = 0, env = process.env) {
     acceptanceProof: sanitizeText(String(item.acceptanceProof || ''), 200),
     status,
     ...(deliveredAtIso ? { deliveredAtIso } : {}),
+    ...(reviewRounds !== undefined ? { reviewRounds } : {}),
+    ...(stuckMinutes !== undefined ? { stuckMinutes } : {}),
+    ...(item.churnCapped === true ? { churnCapped: true } : {}),
   };
 }
 
@@ -331,6 +367,9 @@ function checkRainmakerJson(rawText, options = {}) {
         const proof = String(item.acceptanceProof || '').trim();
         if (!proof || item.verified === false) {
           return `cannot mark item "${item.id || item.title || 'unknown'}" as status="delivered" without a non-empty, verified acceptanceProof`;
+        }
+        if (isChurnCapped(item)) {
+          return `INV-LLM-07 churn cap (0 VV): cannot mark item "${item.id || item.title || 'unknown'}" as status="delivered" (> ${MAX_REVIEW_ROUNDS} review rounds or > ${STUCK_TIMEOUT_MINUTES}m stuck); trigger PropellerHead to re-slice smaller`;
         }
       }
     }
@@ -817,11 +856,75 @@ function formatTaskEnvelope(task = {}) {
     `Outcome: ${outcome}`,
     `Cutline (Do NOT Build): ${cutline}`,
     `Acceptance Proof: ${proof}`,
+    `Churn Cap (INV-LLM-07): max ${MAX_REVIEW_ROUNDS} review rounds · ${STUCK_TIMEOUT_MINUTES}m stuck watchdog -> 0 VV & PropellerHead re-slice`,
     '',
     `Value targeted: ${outcome}`,
     `Scope cut: ${cutline}`,
     `Acceptance proof: ${proof}`,
   ].join('\n');
+}
+
+// Appends a single reversible, strictly censored, LF-only 1-line thin-brief decision to DECISIONS.md:
+//   YYYY-MM-DD | rainmaker | <call> | <why> | revert: <how>
+function appendDecisionLog(root = process.cwd(), opts = {}) {
+  const cleanPart = (val, maxLen) => sanitizeText(stripSpoofedWireTags(String(val || '')), maxLen).replace(/\|/g, '/').trim();
+  const call = cleanPart(opts.call || opts.decision, 160);
+  const why = cleanPart(opts.why || opts.reason, 180);
+  const revert = cleanPart(opts.revert || opts.revertHow, 160);
+  if (!call || !why || !revert) {
+    throw new Error('appendDecisionLog requires non-empty call, why, and revert fields.');
+  }
+  const rawDate = String(opts.dateIso || new Date().toISOString().slice(0, 10)).trim();
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : new Date().toISOString().slice(0, 10);
+  const line = `${date} | rainmaker | ${call} | ${why} | revert: ${revert}`;
+
+  const fp = path.join(root, DECISIONS_FILE);
+  fs.mkdirSync(path.dirname(fp), { recursive: true });
+  let prefix = '';
+  try {
+    if (fs.existsSync(fp)) {
+      const existing = fs.readFileSync(fp, 'utf8');
+      if (existing.length > 0 && !existing.endsWith('\n')) prefix = '\n';
+    }
+  } catch { /* best-effort */ }
+  fs.appendFileSync(fp, `${prefix}${line}\n`, 'utf8');
+  return { filePath: fp, line, date, persona: 'rainmaker', call, why, revert };
+}
+
+function readDecisionLogSummary(root = process.cwd()) {
+  const fp = path.join(root, DECISIONS_FILE);
+  if (!fs.existsSync(fp)) return { total: 0, rainmaker: 0 };
+  let total = 0;
+  let rainmaker = 0;
+  try {
+    for (const raw of fs.readFileSync(fp, 'utf8').split('\n')) {
+      const m = /^\d{4}-\d{2}-\d{2}\s*\|\s*([a-z0-9-]+)\s*\|/i.exec(raw.trim());
+      if (!m) continue;
+      total++;
+      if (m[1].toLowerCase() === 'rainmaker') rainmaker++;
+    }
+  } catch { /* ignore */ }
+  return { total, rainmaker };
+}
+
+function readLocalRoutingSummary(env = process.env) {
+  const fp = path.join(crewConfigDir(env), 'studio-setup.json');
+  if (!fs.existsSync(fp)) {
+    return { configured: false, localControlPlane: false, workerPreset: 'unset', crossFamilyReview: false };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+    const routing = parsed && typeof parsed === 'object' && parsed.routing && typeof parsed.routing === 'object' ? parsed.routing : {};
+    const cp = routing.controlPlane && typeof routing.controlPlane === 'object' ? routing.controlPlane : {};
+    return {
+      configured: true,
+      localControlPlane: cp.kind === 'local-llm',
+      workerPreset: sanitizeText(String(routing.workerPreset || 'unset'), 32) || 'unset',
+      crossFamilyReview: routing.crossFamilyReview === true,
+    };
+  } catch {
+    return { configured: false, localControlPlane: false, workerPreset: 'unset', crossFamilyReview: false };
+  }
 }
 
 // Emits the canonical [CREW-PUSHBACK] escalation envelope defined in CREW_PROTOCOL.md Section 4.2.
@@ -915,7 +1018,8 @@ function countVibesIncidents(root = process.cwd()) {
   return count;
 }
 
-// Aggregates unit-economics ROI across .rainmaker.json, .ai-audit/ VIBES provenance, and ~/.config/{neckbeard,rainmaker}/telemetry/sessions.jsonl.
+// Aggregates unit-economics ROI across .rainmaker.json, DECISIONS.md, .ai-audit/ VIBES provenance,
+// $CREW_CONFIG_DIR/studio-setup.json routing posture, and ~/.config/{neckbeard,rainmaker}/telemetry/sessions.jsonl.
 function computeRoiSummary(root = process.cwd(), env = process.env, preloadedLedger = null) {
   const ledger = preloadedLedger || readLedger(root, env) || sanitizeLedger({}, env);
   let vibesTokens = 0;
@@ -923,6 +1027,23 @@ function computeRoiSummary(root = process.cwd(), env = process.env, preloadedLed
   let vibesLinesAdded = 0;
   let vibesLinesRemoved = 0;
   let vibesVerified = 0;
+  let localControlPlaneTokens = 0;
+  let harnessTokensSaved = 0;
+  const tierTokens = {
+    leadSpec: 0,
+    buildCode: 0,
+    docsCopy: 0,
+    opsChecksAndTriage: 0,
+  };
+
+  const recordTierTokens = (tierRaw, count) => {
+    const n = Number(count) || 0;
+    if (n <= 0) return;
+    const key = String(tierRaw || '').trim();
+    if (Object.prototype.hasOwnProperty.call(tierTokens, key)) {
+      tierTokens[key] += n;
+    }
+  };
 
   const annFile = path.join(root, '.ai-audit', 'annotations.jsonl');
   if (fs.existsSync(annFile)) {
@@ -932,11 +1053,22 @@ function computeRoiSummary(root = process.cwd(), env = process.env, preloadedLed
         if (!t.startsWith('{')) continue;
         try {
           const row = JSON.parse(t);
-          vibesTokens += Number(row.tokens_total) || 0;
-          vibesCostUsd += Number(row.cost_usd) || 0;
+          const rowTokens = Number(row.tokens_total) || 0;
+          const rowCost = Number(row.cost_usd) || 0;
+          vibesTokens += rowTokens;
+          vibesCostUsd += rowCost;
           vibesLinesAdded += Number(row.lines_added) || 0;
           vibesLinesRemoved += Number(row.lines_removed) || 0;
           if (row.verified) vibesVerified++;
+          const explicitLocal = Number(row.local_tokens || row.localTokensUsed || row.control_plane_tokens) || 0;
+          const rowTier = row.task_tier || row.taskTier || row.tier || '';
+          if (explicitLocal > 0) {
+            localControlPlaneTokens += explicitLocal;
+          } else if ((row.is_local === true || rowTier === 'opsChecksAndTriage') && rowCost === 0 && rowTokens > 0) {
+            localControlPlaneTokens += rowTokens;
+          }
+          harnessTokensSaved += Number(row.estimated_harness_tokens_saved || row.estimatedHarnessTokensSaved || row.harness_tokens_saved) || 0;
+          recordTierTokens(rowTier, explicitLocal > 0 && rowTier === 'opsChecksAndTriage' ? explicitLocal : rowTokens);
         } catch {}
       }
     } catch {}
@@ -964,15 +1096,29 @@ function computeRoiSummary(root = process.cwd(), env = process.env, preloadedLed
           telemetryCostUsd += Number(row.costUsd || row.cost_usd) || 0;
           telemetryCacheSavingsUsd += Number(row.cacheSavingsUsd || row.cache_savings_usd) || 0;
           telemetryAgentHours += (Number(row.durationSec || row.agentSeconds) || 0) / 3600;
+          localControlPlaneTokens += Number(row.localTokensUsed || row.local_tokens || row.controlPlaneTokens) || 0;
+          harnessTokensSaved += Number(row.estimatedHarnessTokensSaved || row.harnessTokensSaved || row.estimated_harness_tokens_saved) || 0;
+          if (row.tierTokens && typeof row.tierTokens === 'object') {
+            for (const k of Object.keys(tierTokens)) {
+              recordTierTokens(k, row.tierTokens[k]);
+            }
+          }
         } catch {}
       }
     } catch {}
   }
 
   const totalSpendUsd = +(vibesCostUsd || telemetryCostUsd).toFixed(2);
-  const delivered = ledger.approvedBacklog.filter((b) => b.status === 'delivered');
-  const pending = ledger.approvedBacklog.filter((b) => b.status !== 'delivered');
+  const churnCapped = ledger.approvedBacklog.filter((b) => isChurnCapped(b));
+  const delivered = ledger.approvedBacklog.filter((b) => b.status === 'delivered' && !isChurnCapped(b));
+  const pending = ledger.approvedBacklog.filter((b) => b.status !== 'delivered' || isChurnCapped(b));
   const costPerOutcome = delivered.length > 0 ? +(totalSpendUsd / delivered.length).toFixed(2) : totalSpendUsd;
+  const verifiedValueTotal = +ledger.approvedBacklog
+    .reduce((sum, b) => sum + computeVerifiedValue(b), 0)
+    .toFixed(2);
+  const vvPerDollar = totalSpendUsd > 0 ? +(verifiedValueTotal / totalSpendUsd).toFixed(2) : verifiedValueTotal;
+  const decisionSummary = readDecisionLogSummary(root);
+  const routingSummary = readLocalRoutingSummary(env);
 
   return {
     budgetCapUsd: ledger.budgetCapUsd,
@@ -988,6 +1134,17 @@ function computeRoiSummary(root = process.cwd(), env = process.env, preloadedLed
     agentHours: +telemetryAgentHours.toFixed(2),
     deliveredCount: delivered.length,
     pendingCount: pending.length,
+    churnCappedCount: churnCapped.length,
+    verifiedValueTotal,
+    vvPerDollar,
+    localControlPlaneTokens,
+    harnessTokensSaved,
+    tierTokens,
+    localControlPlaneActive: routingSummary.localControlPlane,
+    routingPreset: routingSummary.workerPreset,
+    crossFamilyReview: routingSummary.crossFamilyReview,
+    decisionsLogged: decisionSummary.total,
+    rainmakerDecisionsLogged: decisionSummary.rainmaker,
     costPerOutcomeUsd: costPerOutcome,
   };
 }
@@ -1005,10 +1162,7 @@ function syncTelemetryWorkspace(root = process.cwd(), env = process.env, preload
   const workspaceKey = `${safeName}-${hash}`;
   const updatedAtIso = new Date().toISOString();
 
-  const verifiedValueScore = +ledger.approvedBacklog
-    .filter((b) => b.status === 'delivered')
-    .reduce((sum, b) => sum + (Number.isFinite(Number(b.valueScore)) ? Math.min(9999, Number(b.valueScore)) : 0), 0)
-    .toFixed(2);
+  const verifiedValueScore = roi.verifiedValueTotal;
 
   const entry = {
     workspaceKey,
@@ -1016,12 +1170,17 @@ function syncTelemetryWorkspace(root = process.cwd(), env = process.env, preload
     persona: normalizePersona(ledger.persona) || defaultPersona(safeEnv),
     deliveredCount: roi.deliveredCount,
     pendingCount: roi.pendingCount,
+    churnCappedCount: roi.churnCappedCount,
     budgetCapUsd: roi.budgetCapUsd,
     totalSpendUsd: roi.totalSpendUsd,
     costPerOutcomeUsd: roi.costPerOutcomeUsd,
     withinBudget: roi.withinBudget,
     vibesIncidents: roi.vibesIncidents,
     verifiedValueScore,
+    vvPerDollar: roi.vvPerDollar,
+    localControlPlaneTokens: roi.localControlPlaneTokens,
+    harnessTokensSaved: roi.harnessTokensSaved,
+    decisionsLogged: roi.decisionsLogged,
     updatedAtIso,
   };
 
@@ -1080,6 +1239,13 @@ function deliverBacklogItem(root = process.cwd(), taskId, acceptanceProof, optio
   }
   if (idx === -1) {
     throw new Error(`Backlog item "${cleanId}" not found in .rainmaker.json approvedBacklog.`);
+  }
+
+  const targetItem = ledger.approvedBacklog[idx];
+  if (isChurnCapped(targetItem) || isChurnCapped(opts)) {
+    throw new Error(
+      `INV-LLM-07 churn cap (0 VV): "${targetItem.id}" exceeded max ${MAX_REVIEW_ROUNDS} review rounds or ${STUCK_TIMEOUT_MINUTES}m stuck watchdog; halt retries and trigger PropellerHead to re-slice smaller.`
+    );
   }
 
   const deliveredAtIso = new Date().toISOString();
@@ -1161,6 +1327,9 @@ function deliverBacklogItem(root = process.cwd(), taskId, acceptanceProof, optio
 module.exports = {
   RAINMAKER_FILE,
   RAINMAKER_INBOX_FILE,
+  DECISIONS_FILE,
+  MAX_REVIEW_ROUNDS,
+  STUCK_TIMEOUT_MINUTES,
   CREW_PEER_FILES,
   SENSITIVE_TEXT,
   decodeEscapesForScan,
@@ -1173,6 +1342,8 @@ module.exports = {
   computeValueScore,
   isSafeGateProposal,
   priorityFromScore,
+  isChurnCapped,
+  computeVerifiedValue,
   sanitizeBacklogItem,
   sanitizeLedger,
   checkRainmakerJson,
@@ -1185,6 +1356,9 @@ module.exports = {
   appendInboxProposal,
   triageInbox,
   deliverBacklogItem,
+  appendDecisionLog,
+  readDecisionLogSummary,
+  readLocalRoutingSummary,
   readCrewPeerStores,
   formatCrewContext,
   formatLedgerContext,

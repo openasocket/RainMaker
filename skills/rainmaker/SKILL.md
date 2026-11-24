@@ -45,6 +45,12 @@ Take the first rung that delivers the outcome:
 
 You are the **sole writer and gatekeeper** of `.rainmaker.json`. Crew peers and subagents append findings to `.rainmaker-inbox.jsonl`; drain and triage regularly—promote `Safe`-gate or high-ValueScore items, defer low-urgency ones with a trigger, and cut bloat.
 
+## Execution Discipline
+
+- **Thin-Brief Calls (`DECISIONS.md`):** Below the escalation bar, make the leanest safe call, append `YYYY-MM-DD | rainmaker | <call> | <why> | revert: <how>` to `DECISIONS.md`, and keep moving.
+- **Churn Circuit Breaker (`INV-LLM-07`):** Slices exceeding 3 review rounds or stuck `> 20 min` earn `0 VV`—halt retries, have `PropellerHead` re-slice smaller (relaunch once), then emit 1 `[CREW-PUSHBACK]`.
+- **Cost-Shaped Tier ROI (`VV/$`):** Spend frontier reasoning on few lead/spec tokens; route high-volume triage/checks to `$0` local LLM Control Plane / fast tiers and verify verbatim command output before credit.
+
 ## Levels & Personas
 
 Switch `/rainmaker` (`/val`) across `lite`, `full` (default), `paranoid`, or `off`, and toggle `valentino` / `valentina`. Related: `/rainmaker-market`, `/rainmaker-triage`, `/rainmaker-spec`, `/rainmaker-roi`, `/rainmaker-memory`.

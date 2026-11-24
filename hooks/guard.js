@@ -316,6 +316,12 @@ function checkRainmakerFragment(tool, text, enforceDeliveryGate) {
     if (!hasProof || explicitlyUnverified) {
       return `rainmaker blocked this ${tool} to .rainmaker.json: cannot mark status="delivered" in paranoid/gatekeeper mode without a non-empty, verified acceptanceProof in the same update.`;
     }
+    const roundsMatch = /"reviewRounds"\s*:\s*(\d+)/.exec(text);
+    const stuckMatch = /"stuckMinutes"\s*:\s*(\d+(?:\.\d+)?)/.exec(text);
+    const churnFlag = /"churnCapped"\s*:\s*true/.test(text);
+    if (churnFlag || (roundsMatch && Number(roundsMatch[1]) > 3) || (stuckMatch && Number(stuckMatch[1]) > 20)) {
+      return `rainmaker blocked this ${tool} to .rainmaker.json: INV-LLM-07 churn cap (0 VV) forbids marking status="delivered" when reviewRounds > 3 or stuckMinutes > 20; trigger PropellerHead to re-slice smaller.`;
+    }
   }
   return null;
 }
