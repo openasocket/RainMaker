@@ -32,15 +32,39 @@ function personaLabel(persona) {
 }
 
 function configBase(env = process.env) {
-  return env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  const safeEnv = env || process.env;
+  return safeEnv.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+}
+
+function crewConfigDir(env = process.env) {
+  const safeEnv = env || process.env;
+  return safeEnv.CREW_CONFIG_DIR || path.join(configBase(safeEnv), 'crew');
 }
 
 function claudeDir(env = process.env) {
-  return env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  const safeEnv = env || process.env;
+  return safeEnv.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 }
 
 function telemetryDir(env = process.env) {
   return path.join(configBase(env), 'rainmaker', 'telemetry');
+}
+
+function writeAtomic(filePath, content, options = {}) {
+  const dir = path.dirname(filePath);
+  const dirMode = options && options.dirMode !== undefined ? options.dirMode : 0o700;
+  fs.mkdirSync(dir, { recursive: true, mode: dirMode });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  const writeOpts = { encoding: 'utf8' };
+  if (options && options.encoding !== undefined) writeOpts.encoding = options.encoding;
+  if (options && options.mode !== undefined) writeOpts.mode = options.mode;
+  try {
+    fs.writeFileSync(tmp, content, writeOpts);
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore cleanup error */ }
+    throw err;
+  }
 }
 
 // RAINMAKER_LEVEL beats the config file; anything unreadable falls back to full.
@@ -93,15 +117,11 @@ function readLevel(sessionId, env = process.env) {
 function writeLevel(sessionId, level, env = process.env) {
   const file = statePath(sessionId, env);
   if (file) {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, level, { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    writeAtomic(file, level, { mode: 0o600 });
   }
   try {
     const dir = stateDir(env);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(path.join(dir, '.rainmaker-active'), level, { mode: 0o600 });
+    writeAtomic(path.join(dir, '.rainmaker-active'), level, { mode: 0o600 });
   } catch { /* best-effort */ }
 }
 
@@ -113,9 +133,11 @@ function guardStatsPath(env = process.env) {
 function recordGuardBlock(sessionId, kind, cwd = process.cwd(), env = process.env) {
   try {
     const file = guardStatsPath(env);
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     let data = { total: 0, sessions: {}, projects: {} };
     try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* fresh */ }
+    if (!data || typeof data !== 'object') data = { total: 0, sessions: {}, projects: {} };
+    if (!data.sessions || typeof data.sessions !== 'object') data.sessions = {};
+    if (!data.projects || typeof data.projects !== 'object') data.projects = {};
     data.total = (Number(data.total) || 0) + 1;
     const sid = String(sessionId || 'default');
     const proj = path.basename(path.resolve(cwd || process.cwd())) || 'default';
@@ -123,7 +145,7 @@ function recordGuardBlock(sessionId, kind, cwd = process.cwd(), env = process.en
     if (!data.projects[proj]) data.projects[proj] = { blocks: 0, byKind: {} };
     data.projects[proj].blocks = (Number(data.projects[proj].blocks) || 0) + 1;
     data.projects[proj].byKind[kind] = (Number(data.projects[proj].byKind[kind]) || 0) + 1;
-    fs.writeFileSync(file, JSON.stringify(data), { mode: 0o600 });
+    writeAtomic(file, JSON.stringify(data), { mode: 0o600 });
   } catch { /* best-effort */ }
 }
 
@@ -198,8 +220,10 @@ module.exports = {
   readLevel,
   writeLevel,
   configBase,
+  crewConfigDir,
   claudeDir,
   telemetryDir,
+  writeAtomic,
   recordGuardBlock,
   readGuardStats,
   readInput,

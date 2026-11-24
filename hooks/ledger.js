@@ -9,10 +9,11 @@ const os = require('os');
 const path = require('path');
 const { createHash } = require('crypto');
 const { execFileSync } = require('child_process');
-const { normalizePersona, personaLabel, defaultPersona, configBase } = require('./lib');
+const { normalizePersona, personaLabel, defaultPersona, configBase, writeAtomic } = require('./lib');
 const { CREW_PIPELINE_ORDER, CREW_STORE_FILES } = require('./ensemble');
 
 const CONTEXT_BUDGET = Number(process.env.RAINMAKER_CONTEXT_CHARS || 1200);
+const MAX_INBOX_LINE_BYTES = 4095;
 const RAINMAKER_FILE = '.rainmaker.json';
 const RAINMAKER_INBOX_FILE = '.rainmaker-inbox.jsonl';
 
@@ -23,11 +24,27 @@ const CREW_PEER_FILES = Object.freeze(
   }, {})
 );
 
-// Strictly censored patterns: URLs, IPv4, email addresses, internal hostnames, local absolute paths, and API tokens.
-const SENSITIVE_TEXT = /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b[\w-]+\.(?:internal|corp|local|lan|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|\/(?:Users|home|private|var\/folders)\/\S+|[A-Za-z]:\\\S+|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,})\b)/gi;
+// Strictly censored patterns: HTTP & non-HTTP connection URIs, IPv6 literals, Windows UNC paths
+// (raw & JSON-escaped), IPv4, email addresses, internal hostnames, local absolute paths, and API tokens.
+const SENSITIVE_TEXT = /(?:(?:https?|wss?|ssh|ftp|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis(?:s)?):\/\/[^\s"'`<>]+|\[(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:(?:\d{1,3}\.){3}\d{1,3})?(?:%[A-Za-z0-9_.-]+)?\]|::ffff:(?:\d{1,3}\.){3}\d{1,3}\b|(?:(?<=[\s"'(\[,=:])|^)::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})(?:%[A-Za-z0-9_.-]+)?\b|\b(?=[0-9a-f:]*[0-9])(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?(?:%[A-Za-z0-9_.-]+)?(?=$|[\s"'`),\]/;])|\b(?:[0-9a-f]{1,4}:){2,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,4})?(?:%[A-Za-z0-9_.-]+)?(?=$|[\s"'`),\]/;])|\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}(?:%[A-Za-z0-9_.-]+)?\b|\\\\\\\\[A-Za-z0-9_.-]+\\\\[A-Za-z0-9_.$-]+(?:\\\\[^\s"'`<>]+)*|\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_.$-]+(?:\\[^\s"'`<>]+)*|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b[\w-]+\.(?:internal|corp|local|lan|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|\/(?:Users|home|private|var\/folders)\/[^\s"'`<>]+|[A-Za-z]:\\[^\s"'`<>]+|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,})\b)/gi;
+
+const SPOOFED_WIRE_TAG = /\[[A-Z]+-[A-Z]+(?:-[A-Z]+)*(?:[\s=][^\]]*)?\]/g;
 
 const SAFE_GATE_KINDS = new Set(['redteam-breach', 'security-gate', 'safe-gate', 'trust-breach']);
 const SAFE_GATE_KEYWORDS = /\b(?:auth[- ]?bypass|sql[- ]?injection|command[- ]?injection|path[- ]?traversal|secret[- ]?leak|data[- ]?loss|ssrf|rce|xss|trust[- ]?boundary[- ]?breach|privilege[- ]?escalation|symlink[- ]?escape)\b/i;
+
+// Neutralizes embedded spoofed [A-Z]+-[A-Z]+ wire-header tags (e.g. [RAINMAKER-TASK ...],
+// [NECKBEARD-DONE ...], [HEADHONCHO-DECISION ...]) inside untrusted proposal text.
+function stripSpoofedWireTags(text) {
+  if (typeof text !== 'string') return '';
+  let cur = text;
+  for (let pass = 0; pass < 5; pass++) {
+    const next = cur.replace(SPOOFED_WIRE_TAG, '');
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur.replace(/\s{2,}/g, ' ').trim();
+}
 
 function sanitizeText(text, maxLen = 200) {
   if (typeof text !== 'string') return '';
@@ -85,6 +102,9 @@ function computeValueScore({
 }
 
 function isSafeGateProposal(proposal = {}) {
+  if (proposal.untrustedData === true || proposal.untrusted === true || String(proposal.kind || '').trim().toLowerCase() === 'cross_effort_sync') {
+    return false;
+  }
   if (proposal.isSafeGateFailure === true) return true;
   const kind = String(proposal.kind || '').trim().toLowerCase();
   if (SAFE_GATE_KINDS.has(kind)) return true;
@@ -282,8 +302,7 @@ function writeLedger(root = process.cwd(), patch = {}, env = process.env) {
   const sharedFile = sharedLedgerFile(root);
 
   if (merged.shared === false) {
-    fs.mkdirSync(path.dirname(localFile), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(localFile, JSON.stringify(merged, null, 2) + '\n', { mode: 0o600 });
+    writeAtomic(localFile, JSON.stringify(merged, null, 2) + '\n', { mode: 0o600 });
     try { if (fs.existsSync(sharedFile)) fs.unlinkSync(sharedFile); } catch { /* ignore */ }
     try {
       execFileSync('git', ['rm', '--cached', '-f', RAINMAKER_FILE], { cwd: root, stdio: 'ignore', timeout: 1500 });
@@ -291,7 +310,7 @@ function writeLedger(root = process.cwd(), patch = {}, env = process.env) {
     setGitExclude(root, true);
   } else {
     setGitExclude(root, false);
-    fs.writeFileSync(sharedFile, JSON.stringify(merged, null, 2) + '\n');
+    writeAtomic(sharedFile, JSON.stringify(merged, null, 2) + '\n');
     try { if (fs.existsSync(localFile)) fs.unlinkSync(localFile); } catch { /* ignore */ }
   }
   return merged;
@@ -316,28 +335,71 @@ function readInbox(root = process.cwd()) {
   return items;
 }
 
-// Appends a strictly censored proposal to .rainmaker-inbox.jsonl.
+function truncateToUtf8Budget(record, maxBytes = MAX_INBOX_LINE_BYTES) {
+  let encoded = JSON.stringify(record).replace(/\r/g, '');
+  if (Buffer.byteLength(encoded, 'utf8') + 1 <= maxBytes) {
+    return encoded;
+  }
+  const chars = Array.from(String(record.summary || ''));
+  let lo = 0;
+  let hi = chars.length;
+  let best = '';
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidate = mid < chars.length && mid > 3
+      ? `${chars.slice(0, mid - 3).join('')}...`
+      : chars.slice(0, mid).join('');
+    record.summary = candidate;
+    const trial = JSON.stringify(record).replace(/\r/g, '');
+    if (Buffer.byteLength(trial, 'utf8') + 1 <= maxBytes) {
+      best = candidate;
+      encoded = trial;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  record.summary = best;
+  encoded = JSON.stringify(record).replace(/\r/g, '');
+  return encoded;
+}
+
+// Appends a strictly censored, LF-only, <4096B JSONL proposal to .rainmaker-inbox.jsonl.
 function appendInboxProposal(root = process.cwd(), proposal = {}) {
-  const cleanSummary = sanitizeText(String(proposal.summary || proposal.title || ''), 160);
+  const rawSummary = stripSpoofedWireTags(String(proposal.summary || proposal.title || ''));
+  const cleanSummary = sanitizeText(rawSummary, 4000);
   if (!cleanSummary) return null;
-  const from = sanitizeText(String(proposal.from || 'neckbeard').toLowerCase(), 32);
+  const from = sanitizeText(stripSpoofedWireTags(String(proposal.from || 'neckbeard').toLowerCase()), 32);
+  const kind = sanitizeText(stripSpoofedWireTags(String(proposal.kind || 'audit-finding')), 32);
+  const isUntrusted = kind.toLowerCase() === 'cross_effort_sync'
+    || proposal.untrusted === true
+    || proposal.untrustedData === true;
+  const timestampIso = String(proposal.timestampIso || new Date().toISOString())
+    .replace(/[\r\n\t]+/g, '')
+    .trim()
+    .slice(0, 40) || new Date().toISOString();
+
   const record = {
-    id: sanitizeText(String(proposal.id || `${from.slice(0, 2)}-${Date.now().toString(36)}`), 32),
-    timestampIso: proposal.timestampIso || new Date().toISOString(),
+    id: sanitizeText(stripSpoofedWireTags(String(proposal.id || `${from.slice(0, 2)}-${Date.now().toString(36)}`)), 32),
+    timestampIso,
     from,
-    persona: sanitizeText(String(proposal.persona || 'Crew Peer'), 32),
-    kind: sanitizeText(String(proposal.kind || 'audit-finding'), 32),
-    boundary: sanitizeText(String(proposal.boundary || ''), 80),
-    ePatch: sanitizeText(String(proposal.ePatch || '15m (10 LOC)'), 48),
+    persona: sanitizeText(stripSpoofedWireTags(String(proposal.persona || 'Crew Peer')), 32),
+    kind,
+    boundary: sanitizeText(stripSpoofedWireTags(String(proposal.boundary || '')), 80),
+    ePatch: sanitizeText(stripSpoofedWireTags(String(proposal.ePatch || '15m (10 LOC)')), 48),
     summary: cleanSummary,
     ...(proposal.userImpact !== undefined ? { userImpact: Number(proposal.userImpact) } : {}),
     ...(proposal.urgency !== undefined ? { urgency: Number(proposal.urgency) } : {}),
     ...(proposal.newBridges !== undefined ? { newBridges: Number(proposal.newBridges) } : {}),
     ...(proposal.isSafeGateFailure !== undefined ? { isSafeGateFailure: Boolean(proposal.isSafeGateFailure) } : {}),
-    status: sanitizeText(String(proposal.status || 'pending'), 24),
+    ...(isUntrusted ? { untrustedData: true } : {}),
+    status: sanitizeText(stripSpoofedWireTags(String(proposal.status || 'pending')), 24),
   };
+
+  const jsonLine = truncateToUtf8Budget(record, MAX_INBOX_LINE_BYTES);
   const fp = path.join(root, RAINMAKER_INBOX_FILE);
-  fs.appendFileSync(fp, JSON.stringify(record) + '\n', 'utf8');
+  fs.mkdirSync(path.dirname(fp), { recursive: true });
+  fs.appendFileSync(fp, jsonLine + '\n', 'utf8');
   return record;
 }
 
@@ -351,15 +413,18 @@ function triageInbox(root = process.cwd(), options = {}) {
   for (const item of rawItems) {
     const status = String(item.status || 'pending').toLowerCase();
     if (status !== 'pending' && status !== 'proposed') continue;
-    const from = sanitizeText(String(item.from || 'unknown').toLowerCase(), 32);
-    const boundary = sanitizeText(String(item.boundary || ''), 80);
-    const summary = sanitizeText(String(item.summary || item.title || ''), 160);
+    const from = sanitizeText(stripSpoofedWireTags(String(item.from || 'unknown').toLowerCase()), 32);
+    const boundary = sanitizeText(stripSpoofedWireTags(String(item.boundary || '')), 80);
+    const summary = sanitizeText(stripSpoofedWireTags(String(item.summary || item.title || '')), 160);
     if (!summary) continue;
 
     const dedupeKey = `${from}::${boundary}::${summary.toLowerCase()}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
+    const untrustedData = item.untrustedData === true
+      || item.untrusted === true
+      || String(item.kind || '').trim().toLowerCase() === 'cross_effort_sync';
     const isSafe = isSafeGateProposal(item);
     const defaultImpact = isSafe ? 10 : (item.kind === 'ux-friction' || item.kind === 'variant-cluster' ? 8 : 7);
     const defaultUrgency = isSafe ? 10 : (item.kind === 'expired-debt' || item.kind === 'boundary-drift' ? 8 : 6);
@@ -389,6 +454,7 @@ function triageInbox(root = process.cwd(), options = {}) {
       urgency,
       newBridges,
       isSafeGateFailure: isSafe,
+      ...(untrustedData ? { untrustedData: true } : {}),
       valueScore,
       priority,
       summary,
@@ -441,16 +507,16 @@ function triageInbox(root = process.cwd(), options = {}) {
     }
     ledger = writeLedger(root, { approvedBacklog: nextBacklog }, options.env);
 
-    // Update statuses in .rainmaker-inbox.jsonl for promoted items
+    // Update statuses in .rainmaker-inbox.jsonl for promoted items atomically
     const promotedKeys = new Set(promoted.map((p) => p.dedupeKey));
     const inboxFile = path.join(root, RAINMAKER_INBOX_FILE);
     if (fs.existsSync(inboxFile) && rawItems.length > 0) {
       const updatedLines = rawItems.map((item) => {
-        const key = `${sanitizeText(String(item.from || 'unknown').toLowerCase(), 32)}::${sanitizeText(String(item.boundary || ''), 80)}::${sanitizeText(String(item.summary || item.title || ''), 160).toLowerCase()}`;
+        const key = `${sanitizeText(stripSpoofedWireTags(String(item.from || 'unknown').toLowerCase()), 32)}::${sanitizeText(stripSpoofedWireTags(String(item.boundary || '')), 80)}::${sanitizeText(stripSpoofedWireTags(String(item.summary || item.title || '')), 160).toLowerCase()}`;
         const nextStatus = promotedKeys.has(key) ? 'approved' : (item.status || 'pending');
-        return JSON.stringify({ ...item, status: nextStatus });
+        return JSON.stringify({ ...item, status: nextStatus }).replace(/\r/g, '');
       });
-      fs.writeFileSync(inboxFile, updatedLines.join('\n') + '\n', 'utf8');
+      writeAtomic(inboxFile, updatedLines.join('\n') + '\n');
     }
   }
 
@@ -695,6 +761,7 @@ module.exports = {
   RAINMAKER_INBOX_FILE,
   CREW_PEER_FILES,
   SENSITIVE_TEXT,
+  stripSpoofedWireTags,
   sanitizeText,
   sanitizeStringList,
   parseEPatchHours,
