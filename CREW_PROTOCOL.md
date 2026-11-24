@@ -142,11 +142,16 @@ When Crew personas communicate via Claude Agent Teams, subagents, Maestro playbo
 Outcome: Harden 13-persona Crew Universe ensemble and peer interop with zero split-brain.
 Cutline (Do NOT Build): Do not add external npm runtime dependencies or network calls.
 Acceptance Proof: node --test test/*.test.js passes 100% including HeadHoncho leader handoff test.
+Churn Cap (INV-LLM-07): max 3 review rounds · 20m stuck watchdog -> 0 VV & PropellerHead re-slice
 
 Value targeted: Deterministic multi-peer coexistence across all 13 personas and 8 harnesses.
 Scope cut: External dependencies, network sync daemons, unrequested config flags.
 Acceptance proof: npm test passing 100%.
 ```
+
+- **1-Line `DECISIONS.md` Autonomous Calls:** Thin-brief scope cuts below the active `escalationThreshold` are resolved immediately without stalling and logged as 1 reversible line in `DECISIONS.md` (`YYYY-MM-DD | rainmaker | <call> | <why> | revert: <how>`).
+- **Watchdog & Max-3-Round Churn Cap (`INV-LLM-07`):** Slices exceeding **3 builder↔reviewer rounds** or stuck **`> 20 min`** with no verified progress earn **`0 VV`**—halt retries, freeze verified sibling slices, trigger `PropellerHead` to re-slice smaller (relaunch once), then emit 1 `[CREW-PUSHBACK]`.
+- **Local Control-Plane & Cost-Shaped Tier ROI (`VV/$`):** `/rainmaker-roi` tracks `$0` local LLM Control Plane tokens vs. frontier harness tokens saved across Crew's 4 cost-shaped tiers (`leadSpec`, `buildCode`, `docsCopy`, `opsChecksAndTriage`).
 
 ### 4.2 `[CREW-PUSHBACK]` Escalation Envelope (Any Crew VP → `EscalationFilter` & `HeadHoncho`)
 Canonical severity values: `critical`, `strategic`, or `hard-block` (with optional `vs=<peer>` naming the opposing VP):

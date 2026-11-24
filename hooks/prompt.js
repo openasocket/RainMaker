@@ -297,7 +297,8 @@ function handleSubcommand(cmd, cwd, env = process.env) {
     const roi = computeRoiSummary(cwd, env);
     return `RAINMAKER Outcome & Token ROI Scorecard:\n` +
       `Spend: $${roi.totalSpendUsd.toFixed(2)} / $${roi.budgetCapUsd.toFixed(2)} cap (${roi.withinBudget ? 'WITHIN BUDGET' : 'OVER BUDGET'}) · Cache Savings: $${roi.cacheSavingsUsd.toFixed(2)} · Agent Hours: ${roi.agentHours}h\n` +
-      `Outcomes Delivered: ${roi.deliveredCount} (${roi.pendingCount} pending) · Cost/Outcome: $${roi.costPerOutcomeUsd.toFixed(2)} · Net LOC: +${roi.linesAdded} / -${roi.linesRemoved} · VIBES Incidents: ${roi.vibesIncidents}\n\n` +
+      `Outcomes Delivered: ${roi.deliveredCount} (${roi.pendingCount} pending) · Cost/Outcome: $${roi.costPerOutcomeUsd.toFixed(2)} · VV/$: ${roi.vvPerDollar} · Net LOC: +${roi.linesAdded} / -${roi.linesRemoved} · VIBES Incidents: ${roi.vibesIncidents}\n` +
+      `Local Control Plane ($0.00): ${roi.localControlPlaneTokens} tok · Frontier Harness Saved: ${roi.harnessTokensSaved} tok · Churn-Capped (0 VV): ${roi.churnCappedCount} · DECISIONS.md: ${roi.decisionsLogged}\n\n` +
       `${formatLedgerContext(cwd, env)}`;
   }
 
