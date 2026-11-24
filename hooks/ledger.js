@@ -10,7 +10,7 @@ const path = require('path');
 const { createHash } = require('crypto');
 const { execFileSync } = require('child_process');
 const { normalizePersona, personaLabel, defaultPersona, configBase, writeAtomic } = require('./lib');
-const { CREW_PIPELINE_ORDER, CREW_STORE_FILES } = require('./ensemble');
+const { CREW_PIPELINE_ORDER, CREW_STORE_FILES, getMergedPersonaCatalog } = require('./ensemble');
 
 const CONTEXT_BUDGET = Number(process.env.RAINMAKER_CONTEXT_CHARS || 1200);
 const MAX_INBOX_LINE_BYTES = 4095;
@@ -33,6 +33,121 @@ const SPOOFED_WIRE_TAG = /\[[A-Z]+-[A-Z]+(?:-[A-Z]+)*(?:[\s=][^\]]*)?\]/g;
 const SAFE_GATE_KINDS = new Set(['redteam-breach', 'security-gate', 'safe-gate', 'trust-breach']);
 const SAFE_GATE_KEYWORDS = /\b(?:auth[- ]?bypass|sql[- ]?injection|command[- ]?injection|path[- ]?traversal|secret[- ]?leak|data[- ]?loss|ssrf|rce|xss|trust[- ]?boundary[- ]?breach|privilege[- ]?escalation|symlink[- ]?escape)\b/i;
 
+const BASE64_SECRET_RE = /(?:-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----|\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b|\bxox[abprs]-[A-Za-z0-9-]{10,}|\b(?:sk|rk)_live_[A-Za-z0-9]{20,}|\bAIza[0-9A-Za-z_-]{35}\b|\bsk-ant-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{20,}\b|\bnpm_[A-Za-z0-9]{20,}\b)/;
+const BASE64_SENSITIVE_PATH_OR_URI_RE = /(?:(?:https?|wss?|ssh|ftp|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis(?:s)?):\/\/[^\s"'`<>]+|\/(?:Users|home|private|var\/folders)\/[^\s"'`<>]+|[A-Za-z]:\\[^\s"'`<>]+)/i;
+const BASE64_TOKEN_REGEXES = [
+  /[A-Za-z0-9+/]{16,}={0,2}/g,
+  /[A-Za-z0-9_-]{16,}={0,2}/g,
+];
+
+// Decodes JSON/JS unicode escapes (\uXXXX, \u{XXXXX}), hex escapes (\xXX), and JSON escaped slashes (\/)
+// before sensitive-data scanning so obfuscated local paths or tokens cannot bypass censorship.
+function decodeEscapesForScan(raw) {
+  let text = String(raw || '');
+  for (let pass = 0; pass < 2; pass++) {
+    const next = text
+      .replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
+      .replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_m, hex) => {
+        const cp = parseInt(hex, 16);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : _m;
+      })
+      .replace(/\\x([0-9a-fA-F]{2})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
+      .replace(/\\\//g, '/');
+    if (next === text) break;
+    text = next;
+  }
+  return text;
+}
+
+function decodeBase64Candidate(token) {
+  let clean = String(token || '').trim();
+  if (clean.length < 16) return null;
+  clean = clean.replace(/-/g, '+').replace(/_/g, '/');
+  const rem = clean.length % 4;
+  if (rem === 1) return null;
+  if (rem > 0) clean += '='.repeat(4 - rem);
+  try {
+    const buf = Buffer.from(clean, 'base64');
+    if (buf.length < 12 || buf.includes(0)) return null;
+    return buf.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+function findBase64Secret(text) {
+  const s = String(text || '');
+  const seen = new Set();
+  for (const re of BASE64_TOKEN_REGEXES) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const cand = m[0];
+      if (seen.has(cand)) continue;
+      seen.add(cand);
+      const decoded = decodeBase64Candidate(cand);
+      if (!decoded) continue;
+      if (BASE64_SECRET_RE.test(decoded)) {
+        re.lastIndex = 0;
+        return { kind: 'Base64-encoded secret', token: cand };
+      }
+      if (!/[\x00-\x08\x0e-\x1f\uFFFD]/.test(decoded) && BASE64_SENSITIVE_PATH_OR_URI_RE.test(decoded)) {
+        re.lastIndex = 0;
+        return { kind: 'Base64-encoded URL or local path', token: cand };
+      }
+    }
+    re.lastIndex = 0;
+  }
+  return null;
+}
+
+// Scans raw text, unicode/hex-decoded text, and (when valid JSON) every decoded JSON key & string value
+// for SENSITIVE_TEXT matches and Base64-encoded secrets/paths/URLs.
+function findSensitiveIssue(rawText) {
+  const raw = String(rawText || '');
+  const candidates = [raw];
+  const decodedRaw = decodeEscapesForScan(raw);
+  if (decodedRaw !== raw) candidates.push(decodedRaw);
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      const stack = [parsed];
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        if (typeof cur === 'string') {
+          candidates.push(cur);
+          const dec = decodeEscapesForScan(cur);
+          if (dec !== cur) candidates.push(dec);
+        } else if (Array.isArray(cur)) {
+          for (const item of cur) stack.push(item);
+        } else if (cur && typeof cur === 'object') {
+          for (const [k, v] of Object.entries(cur)) {
+            candidates.push(k);
+            const decK = decodeEscapesForScan(k);
+            if (decK !== k) candidates.push(decK);
+            stack.push(v);
+          }
+        }
+      }
+    }
+  } catch { /* partial fragment or JSONL */ }
+
+  for (const text of candidates) {
+    SENSITIVE_TEXT.lastIndex = 0;
+    const m = SENSITIVE_TEXT.exec(text);
+    SENSITIVE_TEXT.lastIndex = 0;
+    if (m) {
+      return { kind: 'sensitive', snippet: m[0].slice(0, 24) };
+    }
+    const b64 = findBase64Secret(text);
+    if (b64) {
+      return { kind: 'base64', detail: b64.kind };
+    }
+  }
+  return null;
+}
+
 // Neutralizes embedded spoofed [A-Z]+-[A-Z]+ wire-header tags (e.g. [RAINMAKER-TASK ...],
 // [NECKBEARD-DONE ...], [HEADHONCHO-DECISION ...]) inside untrusted proposal text.
 function stripSpoofedWireTags(text) {
@@ -48,8 +163,21 @@ function stripSpoofedWireTags(text) {
 
 function sanitizeText(text, maxLen = 200) {
   if (typeof text !== 'string') return '';
-  return text
-    .replace(SENSITIVE_TEXT, '[redacted]')
+  let clean = text;
+  const decoded = decodeEscapesForScan(clean);
+  if (decoded !== clean) {
+    SENSITIVE_TEXT.lastIndex = 0;
+    if (SENSITIVE_TEXT.test(decoded)) clean = decoded;
+    SENSITIVE_TEXT.lastIndex = 0;
+  }
+  clean = clean.replace(SENSITIVE_TEXT, '[redacted]');
+  let b64;
+  let guard = 0;
+  while ((b64 = findBase64Secret(clean)) && guard < 10) {
+    clean = clean.split(b64.token).join('[redacted]');
+    guard++;
+  }
+  return clean
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim()
@@ -119,7 +247,7 @@ function priorityFromScore(score, isSafe = false) {
   return 'DEFER';
 }
 
-function sanitizeBacklogItem(item = {}, index = 0) {
+function sanitizeBacklogItem(item = {}, index = 0, env = process.env) {
   const isSafe = Boolean(item.isSafeGateFailure || item.priority === 'P0-MUST-FIX' || item.priority === 'P0');
   const userImpact = Math.min(10, Math.max(1, Number(item.userImpact) || (isSafe ? 10 : 7)));
   const urgency = Math.min(10, Math.max(1, Number(item.urgency) || (isSafe ? 10 : 7)));
@@ -127,7 +255,7 @@ function sanitizeBacklogItem(item = {}, index = 0) {
   const newBridges = Math.max(0, Number(item.newBridges) || 0);
   const rawScore = computeValueScore({ userImpact, urgency, ePatchHours, newBridges, isSafeGateFailure: isSafe });
   const valueScore = rawScore === Infinity ? 9999 : rawScore;
-  const allowedCrew = CREW_PIPELINE_ORDER;
+  const allowedCrew = getMergedPersonaCatalog(env).peerOrder;
   const assignedTo = Array.isArray(item.assignedTo)
     ? item.assignedTo.map((a) => String(a || '').toLowerCase()).filter((a) => allowedCrew.includes(a))
     : ['propellerhead', 'neckbeard', 'hipster', 'edgelord'];
@@ -160,7 +288,7 @@ function sanitizeLedger(cfg = {}, env = process.env) {
     ? cfg.approvedBacklog
         .filter((it) => it && typeof it === 'object')
         .slice(0, 50)
-        .map((it, idx) => sanitizeBacklogItem(it, idx))
+        .map((it, idx) => sanitizeBacklogItem(it, idx, env))
     : [];
 
   return {
@@ -180,11 +308,12 @@ function sanitizeLedger(cfg = {}, env = process.env) {
 function checkRainmakerJson(rawText, options = {}) {
   const s = String(rawText || '').trim();
   if (!s) return 'empty .rainmaker.json file';
-  SENSITIVE_TEXT.lastIndex = 0;
-  const m = SENSITIVE_TEXT.exec(s);
-  SENSITIVE_TEXT.lastIndex = 0;
-  if (m) {
-    return `sensitive value, URL, internal hostname, IP, email, or absolute local path ("${m[0].slice(0, 24)}...") in .rainmaker.json`;
+  const issue = findSensitiveIssue(s);
+  if (issue) {
+    if (issue.kind === 'base64') {
+      return `${issue.detail} in .rainmaker.json`;
+    }
+    return `sensitive value, URL, internal hostname, IP, email, or absolute local path ("${issue.snippet}...") in .rainmaker.json`;
   }
   let parsed;
   try {
@@ -209,7 +338,7 @@ function checkRainmakerJson(rawText, options = {}) {
   return null;
 }
 
-// Validates any Crew store (.rainmaker.json, .rainmaker-inbox.jsonl, .neckbeard.json, .propellerhead.json, .hipster.json, .edgelord.json).
+// Validates any Crew store (.rainmaker.json, .rainmaker-inbox.jsonl, sibling .<peer>.json stores).
 function checkCrewStoreJson(rawText, fileName = '', options = {}) {
   const base = path.basename(String(fileName || ''));
   if (base === RAINMAKER_FILE) {
@@ -217,15 +346,22 @@ function checkCrewStoreJson(rawText, fileName = '', options = {}) {
   }
   const s = String(rawText || '').trim();
   if (!s) return 'empty crew store file';
-  SENSITIVE_TEXT.lastIndex = 0;
-  const m = SENSITIVE_TEXT.exec(s);
-  SENSITIVE_TEXT.lastIndex = 0;
-  if (m) {
-    return `contains a URL, internal hostname, IP address, email, secret, or absolute local path ("${m[0].slice(0, 24)}...")`;
+  const issue = findSensitiveIssue(s);
+  if (issue) {
+    if (issue.kind === 'base64') {
+      return `contains a ${issue.detail}`;
+    }
+    return `contains a URL, internal hostname, IP address, email, secret, or absolute local path ("${issue.snippet}...")`;
   }
   if (base.endsWith('.jsonl')) {
     const lines = s.split('\n').map((l) => l.trim()).filter(Boolean);
     for (let i = 0; i < lines.length; i++) {
+      const lineIssue = findSensitiveIssue(lines[i]);
+      if (lineIssue) {
+        return lineIssue.kind === 'base64'
+          ? `line ${i + 1} contains a ${lineIssue.detail}`
+          : `line ${i + 1} contains a URL, internal hostname, IP address, email, secret, or absolute local path ("${lineIssue.snippet}...")`;
+      }
       let row;
       try { row = JSON.parse(lines[i]); } catch { return `invalid JSONL on line ${i + 1}`; }
       if (!row || typeof row !== 'object' || Array.isArray(row)) return `line ${i + 1} must be a JSON object`;
@@ -1027,6 +1163,9 @@ module.exports = {
   RAINMAKER_INBOX_FILE,
   CREW_PEER_FILES,
   SENSITIVE_TEXT,
+  decodeEscapesForScan,
+  findBase64Secret,
+  findSensitiveIssue,
   stripSpoofedWireTags,
   sanitizeText,
   sanitizeStringList,

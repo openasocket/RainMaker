@@ -11,11 +11,11 @@
 
 const path = require('path');
 const { readInput, readLevel, crewConfigDir, recordGuardBlock, emitDeny } = require('./lib');
+const { getSiblingStoreFiles } = require('./ensemble');
 const {
   RAINMAKER_FILE,
   RAINMAKER_INBOX_FILE,
-  CREW_PEER_FILES,
-  SENSITIVE_TEXT,
+  findSensitiveIssue,
   checkRainmakerJson,
   checkCrewStoreJson,
 } = require('./ledger');
@@ -48,15 +48,14 @@ const UNSAFE_SHELL = [
 
 const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const CREW_POLICY_FILE = '.crew.json';
-const SIBLING_STORE_FILES = Object.freeze(Object.values(CREW_PEER_FILES));
 
-const VIBES_IMMUTABLE_PATH = /(?:^|\/)\.ai-audit\/(?:manifest\.json|annotations\.jsonl|audit\.db[^/]*|\.session_state\.json|\.pending[^/]*|(?:blobs|attestations|incidents|evidence|wal)(?:\/|$))/;
-const VIBES_TAMPER_SHELL = /\b(?:rm|rmdir|unlink|mv|cp|truncate|dd|shred|tee)\b[^\n;&|]*\.ai-audit(?:\/(?:manifest\.json|annotations\.jsonl|audit\.db|\.session_state\.json|blobs|attestations|incidents|evidence|wal))?(?=\s|$|[;&|"'`])|(?:>|>>)\s*['"]?[^\s;&|'"]*\.ai-audit\/(?:manifest\.json|annotations\.jsonl|audit\.db|\.session_state\.json|blobs|attestations|incidents|evidence|wal)\b|\bsed\b[^\n;&|]*\s-i\b[^\n;&|]*\.ai-audit\//;
+const VIBES_IMMUTABLE_PATH = /(?:^|\/)\.ai-audit(?:\/|$)/;
+const VIBES_REF_RE = /(?:^|[\s/'"=(,])\.ai-audit(?=$|[\s/;&|"'\`),])/;
 
 const UNTRUSTED_DATA_WRAPPER = /<untrusted_(?:external_human|event|cross_effort)_data\b/i;
 const PROTECTED_MEMORY_REL_RE = /(?:^|\/)(?:(?:memory|enclaves\/[^/]+\/memory)\/agents\/[^/]+\/)?(?:preferences\.jsonl$|learned-skills(?:\/|$))/;
 
-const POLICY_MUTATOR_RE = /\b(?:rm|rmdir|unlink|mv|cp|truncate|dd|shred|tee|jq)\b|\bsed\b[\s\S]*?(?:\s-i(?:\S*)?|\s--in-place(?:=\S*)?)(?=\s|$)|\bnode\b[\s\S]*?(?:\s-e|\s--eval)(?=\s|$)/;
+const POLICY_MUTATOR_RE = /\b(?:rm|rmdir|unlink|mv|cp|truncate|dd|shred|tee|jq|touch|ln|chmod|chown|mkdir)\b|\bsed\b[\s\S]*?(?:\s-i(?:\S*)?|\s--in-place(?:=\S*)?)(?=\s|$)|\bnode\b[\s\S]*?(?:\s-e|\s--eval)(?=\s|$)|\bpython3?\b[\s\S]*?(?:\s-c)(?=\s|$)|\bperl\b[\s\S]*?(?:\s-[A-Za-z]*i|\s-e)(?=\s|$)/;
 const INBOX_DESTRUCTIVE_RE = /\b(?:rm|rmdir|unlink|mv|truncate|dd|shred)\b|\bsed\b[\s\S]*?(?:\s-i(?:\S*)?|\s--in-place(?:=\S*)?)(?=\s|$)/;
 const TEE_CMD_RE = /\btee\b/;
 const TEE_APPEND_RE = /\btee\b[\s\S]*?(?:\s-[A-Za-z]*a[A-Za-z]*\b|\s--append\b)/;
@@ -215,20 +214,27 @@ function segmentReferencesFile(normSegment, baseName) {
   return new RegExp(`(?:^|[\\s/'"=(,])${escapeRegex(baseName)}(?=$|[\\s;&|"'\`),])`).test(normSegment);
 }
 
-function hasSensitiveText(text) {
-  SENSITIVE_TEXT.lastIndex = 0;
-  const m = SENSITIVE_TEXT.exec(String(text || ''));
-  SENSITIVE_TEXT.lastIndex = 0;
-  return m ? m[0] : null;
+function formatSensitiveDetail(issue) {
+  if (!issue) return null;
+  if (issue.kind === 'base64') return issue.detail;
+  return `sensitive value, URL, internal hostname, IP, email, or absolute local path ("${issue.snippet}...")`;
 }
 
 function findVibesTamper(tool, input) {
   const i = input || {};
   if (tool === 'Bash') {
     const rawCmd = String(i.command || '');
-    const normCmd = normalizeShellPaths(rawCmd);
-    const m = VIBES_TAMPER_SHELL.exec(normCmd);
-    if (m) return { where: 'this command', line: lineOf(normCmd, m.index) };
+    if (!rawCmd) return null;
+    for (const rawSeg of splitShellSegments(rawCmd)) {
+      const normSeg = normalizeShellPaths(rawSeg);
+      const redirects = extractShellRedirects(normSeg);
+      if (redirects.some((r) => VIBES_IMMUTABLE_PATH.test(r.target))) {
+        return { where: 'this command', line: 1 };
+      }
+      if (VIBES_REF_RE.test(normSeg) && POLICY_MUTATOR_RE.test(normSeg)) {
+        return { where: 'this command', line: 1 };
+      }
+    }
     return null;
   }
   if (FILE_WRITE_TOOLS.has(tool)) {
@@ -300,9 +306,9 @@ function checkRainmakerFragment(tool, text, enforceDeliveryGate) {
     return null;
   }
 
-  const sens = hasSensitiveText(text);
-  if (sens) {
-    return `rainmaker blocked this ${tool} to .rainmaker.json: sensitive value, URL, internal hostname, IP, email, or absolute local path ("${sens.slice(0, 24)}...") in .rainmaker.json.`;
+  const sensIssue = findSensitiveIssue(text);
+  if (sensIssue) {
+    return `rainmaker blocked this ${tool} to .rainmaker.json: ${formatSensitiveDetail(sensIssue)} in .rainmaker.json.`;
   }
   if (enforceDeliveryGate && /"status"\s*:\s*"delivered"/.test(text)) {
     const hasProof = /"acceptanceProof"\s*:\s*"[^"\s][^"]*"/.test(text);
@@ -318,6 +324,7 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env) {
   const i = input || {};
   const safeEnv = env || process.env;
   const enforceDeliveryGate = level === 'paranoid' || safeEnv.RAINMAKER_GATEKEEPER === '1';
+  const siblingStores = getSiblingStoreFiles('rainmaker', safeEnv);
 
   if (FILE_WRITE_TOOLS.has(tool)) {
     const rawPath = String(i.file_path || i.notebook_path || '');
@@ -325,14 +332,12 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env) {
     const norm = normalizePosix(rawPath);
     const text = String(payload(tool, input) || '');
 
-    // 1. Sibling single-owner Crew stores (12 peers)
-    const siblingStore = SIBLING_STORE_FILES.find((store) => fileMatchesBasename(norm, store));
+    // 1. Dynamic sibling single-owner Crew stores (built-in 12 peers + all dynamically registered peers)
+    const siblingStore = siblingStores.find((store) => fileMatchesBasename(norm, store));
     if (siblingStore) {
       const badCrew = tool === 'Write' || tool === 'NotebookEdit'
         ? checkCrewStoreJson(text, siblingStore, { enforceDeliveryGate })
-        : (hasSensitiveText(text)
-          ? `contains a URL, internal hostname, IP address, email, secret, or absolute local path ("${hasSensitiveText(text).slice(0, 24)}...")`
-          : null);
+        : formatSensitiveDetail(findSensitiveIssue(text));
       const censorNote = badCrew ? ` Payload also failed censorship/validation: ${badCrew}.` : '';
       return `rainmaker blocked this ${tool} to sibling crew store (${siblingStore}): violates Single-Owner Store Rule — RainMaker may only read ${siblingStore} and must never mutate sibling Crew stores.${censorNote}`;
     }
@@ -375,8 +380,8 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env) {
       const redirects = extractShellRedirects(normSeg);
       const rawRedirects = extractShellRedirects(rawSeg);
 
-      // 1. Sibling single-owner Crew stores
-      for (const siblingStore of SIBLING_STORE_FILES) {
+      // 1. Dynamic sibling single-owner Crew stores
+      for (const siblingStore of siblingStores) {
         const redirected = redirects.some((r) => fileMatchesBasename(r.target, siblingStore));
         const mutated = segmentReferencesFile(normSeg, siblingStore) && POLICY_MUTATOR_RE.test(normSeg);
         if (redirected || mutated) {
@@ -391,8 +396,8 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env) {
         if (safeEnv.RAINMAKER_ROLE === 'worker') {
           return 'rainmaker blocked this Bash mutation to .rainmaker.json: only Value Val (RainMaker) may mutate .rainmaker.json. Deposit proposals in .rainmaker-inbox.jsonl instead.';
         }
-        const sens = hasSensitiveText(rawSeg);
-        const detail = sens ? ` Detected uncensored sensitive token ("${sens.slice(0, 24)}...").` : '';
+        const sens = findSensitiveIssue(rawSeg);
+        const detail = sens ? ` Detected uncensored ${formatSensitiveDetail(sens)}.` : '';
         if (enforceDeliveryGate && /"status"\s*:\s*"delivered"/.test(rawSeg) && !/"acceptanceProof"\s*:\s*"[^"\s][^"]*"/.test(rawSeg)) {
           return 'rainmaker blocked this Bash mutation to .rainmaker.json: cannot mark status="delivered" in paranoid/gatekeeper mode without a non-empty acceptanceProof.';
         }
@@ -414,9 +419,9 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env) {
         const producer = inboxTee
           ? (segIdx > 0 ? rawSegments[segIdx - 1] : '')
           : rawSeg.slice(0, rawInboxRedirects.length > 0 ? rawInboxRedirects[0].index : rawSeg.length);
-        const sens = hasSensitiveText(`${producer} ${rawSeg}`);
+        const sens = findSensitiveIssue(`${producer} ${rawSeg}`);
         if (sens) {
-          return `rainmaker blocked this Bash write to crew store (${RAINMAKER_INBOX_FILE}): contains a URL, internal hostname, IP address, email, secret, or absolute local path ("${sens.slice(0, 24)}..."). Crew stores must never contain secrets, URLs, internal hostnames, IPs, or absolute local paths.`;
+          return `rainmaker blocked this Bash write to crew store (${RAINMAKER_INBOX_FILE}): contains ${formatSensitiveDetail(sens)}. Crew stores must never contain secrets, URLs, internal hostnames, IPs, or absolute local paths.`;
         }
         if (inboxRedirects.some((r) => !r.isAppend) || (inboxTee && !TEE_APPEND_RE.test(normSeg))) {
           return `rainmaker blocked this Bash write to crew store (${RAINMAKER_INBOX_FILE}): .rainmaker-inbox.jsonl is append-only (cannot overwrite with > or non-append tee).`;
@@ -492,7 +497,7 @@ function check(tool, input, level, env = process.env) {
   const vibes = findVibesTamper(tool, input);
   if (vibes) {
     return `rainmaker blocked this ${tool}: it modifies or deletes an immutable VIBES provenance or evidence artifact (${vibes.where}, line ${vibes.line}). ` +
-      'Files under .ai-audit/ (manifest.json, annotations.jsonl, blobs/, attestations/, incidents/, evidence/, audit.db) are content-addressed audit records owned by VIBES hooks and CLIs.';
+      'All paths under .ai-audit/** (manifest.json, annotations.jsonl, blobs/, attestations/, incidents/, evidence/, audit.db, and all other audit files) are content-addressed audit records owned by VIBES hooks and CLIs.';
   }
 
   const policyDeny = findCrewPolicyTamper(tool, input);

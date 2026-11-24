@@ -45,6 +45,9 @@ test('target repository layout matches SPEC.md', () => {
     'README.md',
     'SPEC.md',
     'CREW_PROTOCOL.md',
+    'crew-persona.json',
+    '.crew/universe-links.json',
+    '.crew/sparks.example.yaml',
     'package.json',
     'plugin.json',
     'gemini-extension.json',
@@ -185,6 +188,8 @@ test('shared description pitch across manifests, README, and zero local paths', 
     'skills/rainmaker-spec/SKILL.md',
     'skills/rainmaker-roi/SKILL.md',
     '.crew/universe-links.json',
+    '.crew/sparks.example.yaml',
+    'crew-persona.json',
   ]) {
     const text = readText(doc);
     assert.ok(!localUserRe.test(text), `${doc} must not contain local home directory paths`);
@@ -234,4 +239,60 @@ test('.crew/universe-links.json schema and zero local paths, secrets, or static 
   SENSITIVE_TEXT.lastIndex = 0;
   assert.strictEqual(findSecret(raw, 'paranoid'), null, '.crew/universe-links.json must not contain secrets');
   assert.strictEqual(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(raw), false, '.crew/universe-links.json must not contain static UUIDs');
+});
+
+test('crew-persona.json matches §4.5 locked canon and .crew/sparks.example.yaml is clean', () => {
+  const { findSensitiveIssue } = require('../hooks/ledger');
+  const { findSecret } = require('../hooks/guard');
+  const pkg = readJson('package.json');
+
+  assert.strictEqual(fs.existsSync(p('crew-persona.json')), true, 'crew-persona.json must exist at repo root');
+  const rawPersona = readText('crew-persona.json');
+  const persona = JSON.parse(rawPersona);
+
+  const actualSkills = fs
+    .readdirSync(p('skills'), { withFileTypes: true })
+    .filter((ent) => ent.isDirectory() && fs.existsSync(p(`skills/${ent.name}/SKILL.md`)))
+    .map((ent) => ent.name)
+    .sort();
+
+  assert.strictEqual(persona.schemaVersion, 1);
+  assert.strictEqual(persona.id, 'rainmaker');
+  assert.strictEqual(persona.handle, 'RainMaker');
+  assert.strictEqual(persona.version, pkg.version);
+  assert.strictEqual(persona.kind, 'universal');
+  assert.strictEqual(persona.squad, 'build');
+  assert.strictEqual(persona.pipelinePriority, 20);
+  assert.strictEqual(persona.storeFile, '.rainmaker.json');
+  assert.strictEqual(persona.wireEnvelope, '[RAINMAKER-TASK]');
+  assert.deepStrictEqual(persona.alterEgos, [
+    { id: 'valentino', name: 'Value Valentino' },
+    { id: 'valentina', name: 'Value Valentina' },
+  ]);
+  assert.strictEqual(persona.themePosture, 'dual-adaptive');
+  assert.deepStrictEqual(persona.gates, ['Valuable', 'Cut-to-Bone', 'Measured']);
+  assert.strictEqual(
+    persona.pushbackDomain,
+    'Speculative scope bloat, unmeasured features, missing ValueScore/cutline justification'
+  );
+  assert.deepStrictEqual([...persona.skills].sort(), actualSkills);
+  assert.strictEqual(persona.memoryNamespace, 'memory/agents/rainmaker');
+  assert.strictEqual(persona.enclaveAware, true);
+  assert.strictEqual(persona.installerScript, 'scripts/install-all.js');
+
+  assert.strictEqual(findSensitiveIssue(rawPersona), null, 'crew-persona.json must contain zero sensitive data');
+  assert.strictEqual(findSecret(rawPersona, 'paranoid'), null, 'crew-persona.json must contain zero secrets');
+  assert.strictEqual(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(rawPersona), false);
+
+  assert.strictEqual(fs.existsSync(p('.crew/sparks.example.yaml')), true, '.crew/sparks.example.yaml must exist');
+  const sparksRaw = readText('.crew/sparks.example.yaml');
+  assert.match(sparksRaw, /^schema_version:\s*1/m);
+  assert.match(sparksRaw, /^engine:\s*crew-spark/m);
+  assert.match(sparksRaw, /^persona:\s*rainmaker/m);
+  assert.ok(sparksRaw.includes('{{SPARK_'), '.crew/sparks.example.yaml must use canonical {{SPARK_*}} tokens');
+  assert.ok(sparksRaw.includes('INV-15'), '.crew/sparks.example.yaml must enforce INV-15 circuit breaker');
+  assert.ok(!/Crew Cue/i.test(sparksRaw), '.crew/sparks.example.yaml must never brand Crew Spark as "Crew Cue"');
+  assert.strictEqual(findSensitiveIssue(sparksRaw), null, '.crew/sparks.example.yaml must contain zero sensitive data');
+  assert.strictEqual(findSecret(sparksRaw, 'paranoid'), null, '.crew/sparks.example.yaml must contain zero secrets');
+  assert.strictEqual(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(sparksRaw), false);
 });
