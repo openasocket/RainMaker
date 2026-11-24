@@ -125,6 +125,10 @@ test('core ruleset parity, line limits, required sentences, and forbidden terms'
     'You are the **sole writer and gatekeeper** of `.rainmaker.json`.',
     'DECISIONS.md',
     'INV-LLM-07',
+    'Grounded Candor (Anti-Sycophancy)',
+    'No filler praise',
+    'Evidence-only praise',
+    'Gates before agreement',
   ];
 
   for (const line of verbatim) {
