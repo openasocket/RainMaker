@@ -210,7 +210,7 @@ function validatePersonaDescriptor(parsed, rawText, entryName = '') {
     descriptor: {
       id,
       handle,
-      version: typeof parsed.version === 'string' ? parsed.version : '0.1.0',
+      version: typeof parsed.version === 'string' ? parsed.version : '0.1.1',
       kind,
       squad,
       pipelinePriority: priority,
