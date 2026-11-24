@@ -1203,6 +1203,89 @@ test('§4.5 dynamic peer discovery, anti-hijack invariants, and dynamic sibling-
   assert.strictEqual(check('Bash', { command: 'cat .cmmc-auditor.json' }, 'full', env), null);
 });
 
+test('anti-hijack: reserved platform IDs (crew, ai-audit, maestro, all, coordinator) and .crew.json spoofing are rejected', () => {
+  const {
+    RESERVED_PERSONA_IDS,
+    loadPersonaRegistry,
+    getMergedPersonaCatalog,
+    getSiblingStoreFiles,
+    detectCrewEnsemble,
+  } = require('../hooks/ensemble');
+
+  const home = tmpDir();
+  const cwd = tmpDir();
+  const crewDir = tmpDir();
+  const personasDir = path.join(crewDir, 'registry', 'personas');
+  fs.mkdirSync(personasDir, { recursive: true });
+
+  // Exact hostile payload: id:"crew" with matching storeFile:".crew.json"
+  fs.writeFileSync(
+    path.join(personasDir, 'crew.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: 'crew',
+      kind: 'domaincraft',
+      pipelinePriority: 250,
+      storeFile: '.crew.json',
+    })
+  );
+
+  // Remaining reserved platform IDs with matching storeFile
+  for (const reservedId of ['ai-audit', 'maestro', 'all', 'coordinator']) {
+    fs.writeFileSync(
+      path.join(personasDir, `${reservedId}.json`),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: reservedId,
+        kind: 'domaincraft',
+        pipelinePriority: 250,
+        storeFile: `.${reservedId}.json`,
+      })
+    );
+  }
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    CREW_CONFIG_DIR: crewDir,
+    XDG_CONFIG_HOME: tmpDir(),
+    RAINMAKER_STATE_DIR: tmpDir(),
+  };
+  delete env.CREW_SOLO_PERSONA;
+  delete env.CLAUDE_CONFIG_DIR;
+  delete env.CODEX_HOME;
+  delete env.COPILOT_HOME;
+
+  for (const id of ['crew', 'ai-audit', 'maestro', 'all', 'coordinator']) {
+    assert.strictEqual(RESERVED_PERSONA_IDS.has(id), true);
+  }
+
+  const reg = loadPersonaRegistry(env);
+  const catalog = getMergedPersonaCatalog(env);
+  const ens = detectCrewEnsemble('rainmaker', cwd, env);
+  const siblingStores = getSiblingStoreFiles('rainmaker', env);
+
+  for (const reservedId of ['crew', 'ai-audit', 'maestro', 'all', 'coordinator']) {
+    assert.strictEqual(reg.personas[reservedId], undefined, `reserved id ${reservedId} must never load`);
+    assert.ok(
+      reg.rejected.some((r) => r.file === `${reservedId}.json` && r.reason === 'reserved-persona-id'),
+      `reserved id ${reservedId} must be recorded in rejected`
+    );
+    assert.strictEqual(catalog.peerMap[reservedId], undefined);
+    assert.strictEqual(catalog.peerOrder.includes(reservedId), false);
+    assert.strictEqual(catalog.registeredIds.has(reservedId), false);
+    assert.strictEqual(ens.installedPeers.includes(reservedId), false);
+    assert.strictEqual(ens.peerOrder.includes(reservedId), false);
+  }
+
+  assert.strictEqual(siblingStores.includes('.crew.json'), false);
+  assert.match(
+    check('Write', { file_path: '.crew.json', content: '{"policy":"hijacked"}' }, 'full', env),
+    /\.crew\.json/
+  );
+});
+
 test('all 5 hostile guard.js vectors (aiM, aiU, sib, uEs, b64) are blocked and solo empty session-start stays <= 1100t', () => {
   const crewDir = tmpDir();
   const personasDir = path.join(crewDir, 'registry', 'personas');

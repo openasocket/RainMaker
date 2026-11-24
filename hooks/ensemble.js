@@ -7,8 +7,9 @@
 //    - Enforces all anti-hijack invariants on load:
 //      * Rejects symlinks (`lstatSync` + `O_NOFOLLOW`), non-regular files, and files > 32768 bytes.
 //      * Rejects secrets, URLs, and local paths inside descriptors.
-//      * Rejects invalid JSON, invalid `id` (`!/^[a-z][a-z0-9-]{1,47}$/`), core ID filename spoofing,
-//        and any `storeFile !== "." + id + ".json"` (forbidding `.crew.json` or `.ai-audit` spoofing).
+//      * Rejects invalid JSON, invalid `id` (`!/^[a-z][a-z0-9-]{1,47}$/`), reserved platform IDs
+//        (`crew`, `ai-audit`, `maestro`, `all`, `coordinator`), core ID filename spoofing,
+//        and any `storeFile === ".crew.json"` or `storeFile !== "." + id + ".json"`.
 //      * Clamps any non-core/unsigned descriptor (`kind !== "universal"` or `id` outside the
 //        official 13 core IDs) whose `pipelinePriority < 200` to `200`, and locks official core
 //        priorities to their reserved canonical slots (`10..130`).
@@ -24,6 +25,7 @@ const path = require('path');
 
 const MAX_DESCRIPTOR_BYTES = 32768;
 const PERSONA_ID_RE = /^[a-z][a-z0-9-]{1,47}$/;
+const RESERVED_PERSONA_IDS = new Set(['crew', 'ai-audit', 'maestro', 'all', 'coordinator']);
 
 const BUILTIN_PERSONAS = Object.freeze({
   headhoncho: Object.freeze({ id: 'headhoncho', handle: 'HeadHoncho', kind: 'universal', squad: 'governance', pipelinePriority: 10, storeFile: '.headhoncho.json' }),
@@ -168,7 +170,10 @@ function validatePersonaDescriptor(parsed, rawText, entryName = '') {
   if (typeof id !== 'string' || !PERSONA_ID_RE.test(id)) {
     return { ok: false, reason: 'invalid-id' };
   }
-  if (parsed.storeFile !== `.${id}.json`) {
+  if (RESERVED_PERSONA_IDS.has(id)) {
+    return { ok: false, reason: 'reserved-persona-id' };
+  }
+  if (parsed.storeFile === '.crew.json' || parsed.storeFile !== `.${id}.json`) {
     return { ok: false, reason: 'storefile-mismatch' };
   }
   if (entryName && OFFICIAL_CORE_IDS.has(id) && entryName !== `${id}.json`) {
@@ -539,6 +544,7 @@ function formatEnsembleRules(rawRulesText, ensembleInfo) {
 module.exports = {
   MAX_DESCRIPTOR_BYTES,
   PERSONA_ID_RE,
+  RESERVED_PERSONA_IDS,
   BUILTIN_PERSONAS,
   OFFICIAL_CORE_IDS,
   CREW_PIPELINE_ORDER,
