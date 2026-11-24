@@ -134,6 +134,10 @@ function sanitizeBacklogItem(item = {}, index = 0) {
   const allowedStatus = ['approved', 'in_progress', 'delivered', 'deferred', 'cut', 'pending'];
   const status = allowedStatus.includes(item.status) ? item.status : 'approved';
 
+  const deliveredAtIso = item.deliveredAtIso
+    ? sanitizeText(String(item.deliveredAtIso), 40)
+    : undefined;
+
   return {
     id: sanitizeText(String(item.id || `VAL-${String(index + 1).padStart(2, '0')}`), 32),
     title: sanitizeText(String(item.title || item.summary || 'Untitled outcome'), 180),
@@ -145,6 +149,7 @@ function sanitizeBacklogItem(item = {}, index = 0) {
     assignedTo: assignedTo.length ? assignedTo : ['neckbeard'],
     acceptanceProof: sanitizeText(String(item.acceptanceProof || ''), 200),
     status,
+    ...(deliveredAtIso ? { deliveredAtIso } : {}),
   };
 }
 
@@ -313,6 +318,7 @@ function writeLedger(root = process.cwd(), patch = {}, env = process.env) {
     writeAtomic(sharedFile, JSON.stringify(merged, null, 2) + '\n');
     try { if (fs.existsSync(localFile)) fs.unlinkSync(localFile); } catch { /* ignore */ }
   }
+  try { syncTelemetryWorkspace(root, env, merged); } catch { /* best-effort */ }
   return merged;
 }
 
@@ -656,7 +662,7 @@ function formatLedgerContext(root = process.cwd(), env = process.env, options = 
   return lines.join('\n').slice(0, CONTEXT_BUDGET);
 }
 
-// Emits the canonical [RAINMAKER-TASK] wire assignment envelope defined in CREW_PROTOCOL.md Section 3.1.
+// Emits the canonical [RAINMAKER-TASK] wire assignment envelope defined in CREW_PROTOCOL.md Section 4.1.
 function formatTaskEnvelope(task = {}) {
   const id = sanitizeText(String(task.id || 'VAL-01'), 32);
   const priority = sanitizeText(String(task.priority || 'P1'), 16);
@@ -682,9 +688,100 @@ function formatTaskEnvelope(task = {}) {
   ].join('\n');
 }
 
+// Emits the canonical [CREW-PUSHBACK] escalation envelope defined in CREW_PROTOCOL.md Section 4.2.
+function formatPushbackEnvelope(opts = {}) {
+  const allowedSeverities = ['critical', 'strategic', 'hard-block'];
+  const id = sanitizeText(stripSpoofedWireTags(String(opts.id || 'PB-01')), 32).replace(/[\s\]]+/g, '-') || 'PB-01';
+  const from = sanitizeText(stripSpoofedWireTags(String(opts.from || 'rainmaker')), 32).toLowerCase().replace(/[\s\]]+/g, '') || 'rainmaker';
+  const rawSeverity = String(opts.severity || 'strategic').trim().toLowerCase();
+  const severity = allowedSeverities.includes(rawSeverity) ? rawSeverity : 'strategic';
+  const vs = opts.vs ? sanitizeText(stripSpoofedWireTags(String(opts.vs)), 32).toLowerCase().replace(/[\s\]]+/g, '') : '';
+  const conflict = sanitizeText(stripSpoofedWireTags(String(opts.conflict || opts.summary || opts.reason || 'Scope or gate conflict')), 240);
+  const evidence = sanitizeText(stripSpoofedWireTags(String(opts.evidence || opts.proof || 'See ledger and verification checks')), 240);
+  const recommendation = sanitizeText(stripSpoofedWireTags(String(opts.recommendation || opts.action || 'Resolve gate conflict or escalate to HeadHoncho')), 240);
+
+  const header = `[CREW-PUSHBACK id=${id} from=${from} severity=${severity}${vs ? ` vs=${vs}` : ''}]`;
+  return [
+    header,
+    `Conflict: ${conflict}`,
+    `Evidence: ${evidence}`,
+    `Recommendation: ${recommendation}`,
+  ].join('\n');
+}
+
+// Emits the canonical [CREW-SYNC] cross-team universe broadcast defined in CREW_PROTOCOL.md Section 4.3.
+function formatCrewSyncEnvelope(opts = {}) {
+  const id = sanitizeText(stripSpoofedWireTags(String(opts.id || 'SYNC-01')), 32).replace(/[\s\]]+/g, '-') || 'SYNC-01';
+  const from = sanitizeText(stripSpoofedWireTags(String(opts.from || 'rainmaker')), 32).toLowerCase().replace(/[\s\]]+/g, '') || 'rainmaker';
+  const rawTo = Array.isArray(opts.to)
+    ? opts.to.map((p) => sanitizeText(stripSpoofedWireTags(String(p || '')), 32).toLowerCase().replace(/[\s\],]+/g, '')).filter(Boolean).join(',')
+    : sanitizeText(stripSpoofedWireTags(String(opts.to || 'headhoncho,propellerhead,neckbeard')), 160).toLowerCase().replace(/[\s\]]+/g, '');
+  const to = rawTo || 'headhoncho,propellerhead,neckbeard';
+  const kind = sanitizeText(stripSpoofedWireTags(String(opts.kind || 'cutline')), 32).toLowerCase().replace(/[\s\]]+/g, '-') || 'cutline';
+  const vvNum = Number(opts.vv);
+  const vv = Number.isFinite(vvNum) ? vvNum.toFixed(1) : '0.0';
+  const topic = sanitizeText(stripSpoofedWireTags(String(opts.topic || opts.title || opts.summary || 'Universe sync update')), 200);
+  const impact = sanitizeText(stripSpoofedWireTags(String(opts.impact || 'Aligned active outcome, scope cutline, and Verified Value metrics')), 240);
+  const action = sanitizeText(stripSpoofedWireTags(String(opts.action || 'Verify peer alignment and run test suite')), 240);
+
+  return [
+    `[CREW-SYNC id=${id} from=${from} to=${to} kind=${kind} vv=${vv}]`,
+    `Topic: ${topic}`,
+    `Impact: ${impact}`,
+    `Action: ${action}`,
+  ].join('\n');
+}
+
+// Counts open VIBES TRACE incident records under .ai-audit/incidents/.
+function countVibesIncidents(root = process.cwd()) {
+  const dir = path.join(root, '.ai-audit', 'incidents');
+  if (!fs.existsSync(dir)) return 0;
+  const closedStatuses = new Set(['resolved', 'closed', 'dismissed', 'remediated', 'fixed']);
+  const isOpenRecord = (obj) => {
+    if (!obj || typeof obj !== 'object') return false;
+    const st = String(obj.status || obj.state || 'open').trim().toLowerCase();
+    return !closedStatuses.has(st);
+  };
+  let count = 0;
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (!ent.isFile() || ent.name.startsWith('.') || ent.name.endsWith('.tmp')) continue;
+      const fp = path.join(dir, ent.name);
+      if (ent.name.endsWith('.jsonl')) {
+        try {
+          for (const line of fs.readFileSync(fp, 'utf8').split('\n')) {
+            const t = line.trim();
+            if (!t.startsWith('{')) continue;
+            try {
+              if (isOpenRecord(JSON.parse(t))) count++;
+            } catch { /* ignore malformed line */ }
+          }
+        } catch { /* ignore */ }
+      } else if (ent.name.endsWith('.json')) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              if (isOpenRecord(item)) count++;
+            }
+          } else if (isOpenRecord(parsed)) {
+            count++;
+          }
+        } catch {
+          count++;
+        }
+      } else {
+        count++;
+      }
+    }
+  } catch { /* ignore */ }
+  return count;
+}
+
 // Aggregates unit-economics ROI across .rainmaker.json, .ai-audit/ VIBES provenance, and ~/.config/{neckbeard,rainmaker}/telemetry/sessions.jsonl.
-function computeRoiSummary(root = process.cwd(), env = process.env) {
-  const ledger = readLedger(root, env) || sanitizeLedger({}, env);
+function computeRoiSummary(root = process.cwd(), env = process.env, preloadedLedger = null) {
+  const ledger = preloadedLedger || readLedger(root, env) || sanitizeLedger({}, env);
   let vibesTokens = 0;
   let vibesCostUsd = 0;
   let vibesLinesAdded = 0;
@@ -708,6 +805,8 @@ function computeRoiSummary(root = process.cwd(), env = process.env) {
       }
     } catch {}
   }
+
+  const vibesIncidents = countVibesIncidents(root);
 
   let telemetrySessions = 0;
   let telemetryCostUsd = 0;
@@ -746,6 +845,7 @@ function computeRoiSummary(root = process.cwd(), env = process.env) {
     withinBudget: totalSpendUsd <= ledger.budgetCapUsd,
     vibesTokens,
     vibesVerified,
+    vibesIncidents,
     linesAdded: vibesLinesAdded,
     linesRemoved: vibesLinesRemoved,
     telemetrySessions,
@@ -753,6 +853,172 @@ function computeRoiSummary(root = process.cwd(), env = process.env) {
     deliveredCount: delivered.length,
     pendingCount: pending.length,
     costPerOutcomeUsd: costPerOutcome,
+  };
+}
+
+// Atomically persists sanitized per-workspace ROI & Verified Value (VV) metrics to
+// ${configBase(env)}/rainmaker/telemetry/workspaces-meta.json (zero local paths or secrets).
+function syncTelemetryWorkspace(root = process.cwd(), env = process.env, preloadedLedger = null) {
+  const safeEnv = env || process.env;
+  const resolvedRoot = path.resolve(root || process.cwd());
+  const ledger = preloadedLedger || readLedger(resolvedRoot, safeEnv) || sanitizeLedger({}, safeEnv);
+  const roi = computeRoiSummary(resolvedRoot, safeEnv, ledger);
+
+  const hash = createHash('sha256').update(resolvedRoot).digest('hex').slice(0, 12);
+  const safeName = sanitizeText(path.basename(resolvedRoot).replace(/[^\w.-]/g, '_'), 48) || 'workspace';
+  const workspaceKey = `${safeName}-${hash}`;
+  const updatedAtIso = new Date().toISOString();
+
+  const verifiedValueScore = +ledger.approvedBacklog
+    .filter((b) => b.status === 'delivered')
+    .reduce((sum, b) => sum + (Number.isFinite(Number(b.valueScore)) ? Math.min(9999, Number(b.valueScore)) : 0), 0)
+    .toFixed(2);
+
+  const entry = {
+    workspaceKey,
+    workspaceName: safeName,
+    persona: normalizePersona(ledger.persona) || defaultPersona(safeEnv),
+    deliveredCount: roi.deliveredCount,
+    pendingCount: roi.pendingCount,
+    budgetCapUsd: roi.budgetCapUsd,
+    totalSpendUsd: roi.totalSpendUsd,
+    costPerOutcomeUsd: roi.costPerOutcomeUsd,
+    withinBudget: roi.withinBudget,
+    vibesIncidents: roi.vibesIncidents,
+    verifiedValueScore,
+    updatedAtIso,
+  };
+
+  const metaFile = path.join(configBase(safeEnv), 'rainmaker', 'telemetry', 'workspaces-meta.json');
+  let store = { schemaVersion: 1, updatedAtIso, workspaces: {} };
+  try {
+    if (fs.existsSync(metaFile)) {
+      const existing = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+      if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
+        store = {
+          schemaVersion: 1,
+          updatedAtIso,
+          workspaces: existing.workspaces && typeof existing.workspaces === 'object' && !Array.isArray(existing.workspaces)
+            ? { ...existing.workspaces }
+            : {},
+        };
+      }
+    }
+  } catch { /* fresh store */ }
+
+  store.updatedAtIso = updatedAtIso;
+  store.workspaces[workspaceKey] = entry;
+  writeAtomic(metaFile, JSON.stringify(store, null, 2).replace(/\r/g, '') + '\n', { mode: 0o600 });
+  return { metaFile, workspaceKey, entry };
+}
+
+// Closes the delivery loop for an approvedBacklog item: requires a non-empty acceptanceProof,
+// marks status="delivered" with censored acceptanceProof & deliveredAtIso, resolves matching
+// .rainmaker-inbox.jsonl entries atomically, records a vv_accepted GRPO signal (best-effort),
+// and syncs Tier-3 workspaces-meta.json telemetry.
+function deliverBacklogItem(root = process.cwd(), taskId, acceptanceProof, options = {}) {
+  const opts = options || {};
+  const env = opts.env || process.env;
+  const cleanId = sanitizeText(stripSpoofedWireTags(String(taskId || '').trim()), 32);
+  if (!cleanId) {
+    throw new Error('deliverBacklogItem requires a non-empty taskId.');
+  }
+  const rawProof = String(acceptanceProof || '').trim();
+  if (!rawProof) {
+    throw new Error('deliverBacklogItem requires a non-empty acceptanceProof.');
+  }
+  const cleanProof = sanitizeText(stripSpoofedWireTags(rawProof), 200);
+  if (!cleanProof) {
+    throw new Error('deliverBacklogItem requires a non-empty acceptanceProof.');
+  }
+
+  const ledger = readLedger(root, env);
+  if (!ledger || !Array.isArray(ledger.approvedBacklog) || ledger.approvedBacklog.length === 0) {
+    throw new Error(`Backlog item "${cleanId}" not found: .rainmaker.json has no approvedBacklog items.`);
+  }
+
+  let idx = ledger.approvedBacklog.findIndex((b) => b && b.id === cleanId);
+  if (idx === -1) {
+    const lowerId = cleanId.toLowerCase();
+    idx = ledger.approvedBacklog.findIndex((b) => b && String(b.id || '').toLowerCase() === lowerId);
+  }
+  if (idx === -1) {
+    throw new Error(`Backlog item "${cleanId}" not found in .rainmaker.json approvedBacklog.`);
+  }
+
+  const deliveredAtIso = new Date().toISOString();
+  const nextBacklog = ledger.approvedBacklog.map((b, i) => (
+    i === idx
+      ? {
+          ...b,
+          status: 'delivered',
+          acceptanceProof: cleanProof,
+          deliveredAtIso,
+        }
+      : b
+  ));
+
+  const savedLedger = writeLedger(root, { approvedBacklog: nextBacklog }, env);
+  const deliveredItem = savedLedger.approvedBacklog[idx];
+
+  // Resolve any matching entry in .rainmaker-inbox.jsonl atomically.
+  let inboxResolved = 0;
+  const inboxFile = path.join(root, RAINMAKER_INBOX_FILE);
+  if (fs.existsSync(inboxFile)) {
+    const rawItems = readInbox(root);
+    if (rawItems.length > 0) {
+      const targetIdLower = deliveredItem.id.toLowerCase();
+      const targetTitleLower = deliveredItem.title.toLowerCase();
+      let changed = false;
+      const updatedLines = rawItems.map((item) => {
+        const itemIdLower = String(item.id || '').trim().toLowerCase();
+        const itemSummaryLower = sanitizeText(stripSpoofedWireTags(String(item.summary || item.title || '')), 160).toLowerCase();
+        if (itemIdLower === targetIdLower || (itemSummaryLower && itemSummaryLower === targetTitleLower)) {
+          if (item.status !== 'resolved') {
+            changed = true;
+            inboxResolved++;
+          }
+          return JSON.stringify({ ...item, status: 'resolved' }).replace(/\r/g, '');
+        }
+        return JSON.stringify(item).replace(/\r/g, '');
+      });
+      if (changed) {
+        writeAtomic(inboxFile, updatedLines.join('\n') + '\n');
+      }
+    }
+  }
+
+  // Best-effort vv_accepted GRPO passive signal via hooks/memory.js (lazy require avoids circular load).
+  let grpoRecorded = false;
+  try {
+    const { recordGrpoSignal } = require('./memory');
+    recordGrpoSignal(
+      {
+        signalType: 'vv_accepted',
+        summary: `Delivered ${deliveredItem.id}: ${deliveredItem.title} (${deliveredItem.acceptanceProof})`,
+        trustTier: 'deterministic-oracle',
+        tags: ['delivery', deliveredItem.id.toLowerCase()],
+      },
+      {
+        env,
+        ...(opts.classification ? { classification: opts.classification } : {}),
+        ...(opts.enclaveId ? { enclaveId: opts.enclaveId } : {}),
+      }
+    );
+    grpoRecorded = true;
+  } catch { /* best-effort */ }
+
+  let telemetry = null;
+  try {
+    telemetry = syncTelemetryWorkspace(root, env, savedLedger);
+  } catch { /* best-effort */ }
+
+  return {
+    item: deliveredItem,
+    ledger: savedLedger,
+    inboxResolved,
+    grpoRecorded,
+    telemetry,
   };
 }
 
@@ -779,9 +1045,14 @@ module.exports = {
   readInbox,
   appendInboxProposal,
   triageInbox,
+  deliverBacklogItem,
   readCrewPeerStores,
   formatCrewContext,
   formatLedgerContext,
   formatTaskEnvelope,
+  formatPushbackEnvelope,
+  formatCrewSyncEnvelope,
+  countVibesIncidents,
   computeRoiSummary,
+  syncTelemetryWorkspace,
 };
