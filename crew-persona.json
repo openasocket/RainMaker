@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "id": "rainmaker",
+  "handle": "RainMaker",
+  "version": "0.1.0",
+  "kind": "universal",
+  "squad": "build",
+  "pipelinePriority": 20,
+  "storeFile": ".rainmaker.json",
+  "wireEnvelope": "[RAINMAKER-TASK]",
+  "alterEgos": [
+    {
+      "id": "valentino",
+      "name": "Value Valentino"
+    },
+    {
+      "id": "valentina",
+      "name": "Value Valentina"
+    }
+  ],
+  "themePosture": "dual-adaptive",
+  "gates": [
+    "Valuable",
+    "Cut-to-Bone",
+    "Measured"
+  ],
+  "pushbackDomain": "Speculative scope bloat, unmeasured features, missing ValueScore/cutline justification",
+  "skills": [
+    "rainmaker",
+    "rainmaker-market",
+    "rainmaker-triage",
+    "rainmaker-spec",
+    "rainmaker-roi",
+    "rainmaker-memory"
+  ],
+  "memoryNamespace": "memory/agents/rainmaker",
+  "enclaveAware": true,
+  "installerScript": "scripts/install-all.js"
+}

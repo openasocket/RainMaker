@@ -33,7 +33,8 @@ function personaLabel(persona) {
 
 function configBase(env = process.env) {
   const safeEnv = env || process.env;
-  return safeEnv.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  const home = safeEnv.HOME || safeEnv.USERPROFILE || os.homedir();
+  return safeEnv.XDG_CONFIG_HOME || path.join(home, '.config');
 }
 
 function crewConfigDir(env = process.env) {
@@ -43,7 +44,8 @@ function crewConfigDir(env = process.env) {
 
 function claudeDir(env = process.env) {
   const safeEnv = env || process.env;
-  return safeEnv.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  const home = safeEnv.HOME || safeEnv.USERPROFILE || os.homedir();
+  return safeEnv.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
 }
 
 function telemetryDir(env = process.env) {

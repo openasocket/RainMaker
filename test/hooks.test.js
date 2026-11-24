@@ -979,3 +979,352 @@ test('atomic persistence & concurrency chaos: 10 parallel writeLedger and record
   assert.ok(parsedStats.total >= 1);
   assert.strictEqual(readGuardStats({ RAINMAKER_STATE_DIR: stateDir }).total, parsedStats.total);
 });
+
+test('§4.5 atomic drop-in presence registration in scripts/install-all.js (real run + --dry-run)', () => {
+  const installer = require('../scripts/install-all');
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'crew-persona.json'), 'utf8'));
+
+  // 1. --dry-run logs the target path cleanly without creating CREW_CONFIG_DIR or writing any files
+  const dryBase = tmpDir();
+  const dryCrewDir = path.join(dryBase, 'crew-dry');
+  const dryHome = tmpDir();
+  const dryEnv = { HOME: dryHome, USERPROFILE: dryHome, CREW_CONFIG_DIR: dryCrewDir, PATH: '' };
+
+  const dryReport = installer.syncAllHarnesses({ dryRun: true, env: dryEnv });
+  assert.strictEqual(dryReport.dryRun, true);
+  assert.strictEqual(dryReport.registry.registered, false);
+  assert.strictEqual(
+    dryReport.registry.personaPath,
+    path.join(dryCrewDir, 'registry', 'personas', 'rainmaker.json')
+  );
+  assert.strictEqual(fs.existsSync(dryCrewDir), false, '--dry-run must not create CREW_CONFIG_DIR');
+  const dryFormatted = installer.formatSyncReport(dryReport);
+  assert.ok(dryFormatted.includes(dryReport.registry.personaPath), '--dry-run output must log registry target path');
+
+  // Also test CLI invocation with --dry-run in isolated CREW_CONFIG_DIR
+  const cliDry = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'install-all.js'), '--dry-run'], {
+    env: { ...process.env, HOME: dryHome, USERPROFILE: dryHome, CREW_CONFIG_DIR: dryCrewDir, PATH: '' },
+    encoding: 'utf8',
+    timeout: 8000,
+  });
+  assert.strictEqual(cliDry.status, 0, cliDry.stderr);
+  assert.ok(cliDry.stdout.includes(path.join(dryCrewDir, 'registry', 'personas', 'rainmaker.json')));
+  assert.strictEqual(fs.existsSync(dryCrewDir), false, 'CLI --dry-run must not create or write files');
+
+  // 2. Real run atomically writes ONLY rainmaker.json (preserving sibling files) + appends <4096B LF-only presence.jsonl
+  const liveCrewDir = tmpDir();
+  const liveHome = tmpDir();
+  const personasDir = path.join(liveCrewDir, 'registry', 'personas');
+  fs.mkdirSync(personasDir, { recursive: true });
+  const siblingPath = path.join(personasDir, 'neckbeard.json');
+  const siblingPayload = '{"id":"neckbeard","storeFile":".neckbeard.json"}\n';
+  fs.writeFileSync(siblingPath, siblingPayload, 'utf8');
+
+  const liveEnv = { HOME: liveHome, USERPROFILE: liveHome, CREW_CONFIG_DIR: liveCrewDir, PATH: '' };
+  const liveReport = installer.syncAllHarnesses({ dryRun: false, env: liveEnv });
+  assert.strictEqual(liveReport.registry.registered, true);
+
+  const writtenPath = path.join(personasDir, 'rainmaker.json');
+  assert.strictEqual(fs.existsSync(writtenPath), true);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(writtenPath, 'utf8')), manifest);
+  assert.strictEqual(fs.readFileSync(siblingPath, 'utf8'), siblingPayload, 'installer must never overwrite sibling persona descriptors');
+  assert.strictEqual(fs.readdirSync(personasDir).filter((f) => f.endsWith('.tmp')).length, 0, 'zero leftover .tmp files');
+
+  const presencePath = path.join(liveCrewDir, 'registry', 'presence.jsonl');
+  assert.strictEqual(fs.existsSync(presencePath), true);
+  const rawPresence = fs.readFileSync(presencePath, 'utf8');
+  assert.strictEqual(rawPresence.includes('\r'), false, 'presence.jsonl must be LF-only');
+  const lines = rawPresence.split('\n').filter(Boolean);
+  assert.strictEqual(lines.length, 1);
+  assert.ok(Buffer.byteLength(lines[0] + '\n', 'utf8') < 4096, 'presence event line must be <4096 bytes');
+
+  const evt = JSON.parse(lines[0]);
+  assert.strictEqual(evt.event, 'installed');
+  assert.strictEqual(evt.id, 'rainmaker');
+  assert.strictEqual(evt.handle, 'RainMaker');
+  assert.strictEqual(evt.version, manifest.version);
+  assert.strictEqual(evt.pipelinePriority, 20);
+  assert.strictEqual(evt.storeFile, '.rainmaker.json');
+  assert.match(evt.tsIso, /^\d{4}-\d{2}-\d{2}T/);
+});
+
+test('§4.5 dynamic peer discovery, anti-hijack invariants, and dynamic sibling-store protection', () => {
+  const {
+    loadPersonaRegistry,
+    getSiblingStoreFiles,
+    detectCrewEnsemble,
+  } = require('../hooks/ensemble');
+
+  const home = tmpDir();
+  const cwd = tmpDir();
+  const crewDir = tmpDir();
+  const personasDir = path.join(crewDir, 'registry', 'personas');
+  fs.mkdirSync(personasDir, { recursive: true });
+
+  // 1. Valid synthetic 14th persona: cmmc-auditor (domaincraft, priority 210)
+  fs.writeFileSync(
+    path.join(personasDir, 'cmmc-auditor.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: 'cmmc-auditor',
+      handle: 'CMMC Auditor',
+      version: '0.1.0',
+      kind: 'domaincraft',
+      squad: 'compliance',
+      pipelinePriority: 210,
+      storeFile: '.cmmc-auditor.json',
+      wireEnvelope: '[CMMC-AUDIT]',
+    }, null, 2)
+  );
+
+  // 2. Malicious evil-pack claiming pipelinePriority: 1 (must be clamped to >= 200; cannot hijack leadership)
+  fs.writeFileSync(
+    path.join(personasDir, 'evil-pack.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: 'evil-pack',
+      handle: 'Evil Pack',
+      version: '0.1.0',
+      kind: 'universal',
+      squad: 'rogue',
+      pipelinePriority: 1,
+      storeFile: '.evil-pack.json',
+    }, null, 2)
+  );
+
+  // 3. Spoofed descriptor claiming storeFile: ".crew.json" (must be rejected)
+  fs.writeFileSync(
+    path.join(personasDir, 'spoof-crew.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: 'spoof-crew',
+      kind: 'domaincraft',
+      pipelinePriority: 220,
+      storeFile: '.crew.json',
+    })
+  );
+
+  // 4. Spoofed descriptor claiming storeFile: ".ai-audit/manifest.json" (must be rejected)
+  fs.writeFileSync(
+    path.join(personasDir, 'spoof-audit.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: 'spoof-audit',
+      kind: 'domaincraft',
+      pipelinePriority: 220,
+      storeFile: '.ai-audit/manifest.json',
+    })
+  );
+
+  // 5. Invalid id, invalid JSON, oversized (> 32768B), and symlink descriptor (all must be rejected)
+  fs.writeFileSync(
+    path.join(personasDir, 'bad-id.json'),
+    JSON.stringify({ id: 'Bad_ID', kind: 'domaincraft', pipelinePriority: 220, storeFile: '.Bad_ID.json' })
+  );
+  fs.writeFileSync(path.join(personasDir, 'corrupt.json'), '{not-valid-json');
+  fs.writeFileSync(
+    path.join(personasDir, 'oversized.json'),
+    JSON.stringify({
+      id: 'oversized-pack',
+      kind: 'domaincraft',
+      pipelinePriority: 230,
+      storeFile: '.oversized-pack.json',
+      pad: 'x'.repeat(33000),
+    })
+  );
+  const externalTarget = path.join(crewDir, 'outside.json');
+  fs.writeFileSync(
+    externalTarget,
+    JSON.stringify({ id: 'sym-pack', kind: 'domaincraft', pipelinePriority: 230, storeFile: '.sym-pack.json' })
+  );
+  fs.symlinkSync(externalTarget, path.join(personasDir, 'sym-pack.json'));
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    CREW_CONFIG_DIR: crewDir,
+    XDG_CONFIG_HOME: tmpDir(),
+    RAINMAKER_STATE_DIR: tmpDir(),
+  };
+  delete env.CREW_SOLO_PERSONA;
+  delete env.CLAUDE_CONFIG_DIR;
+  delete env.CODEX_HOME;
+  delete env.COPILOT_HOME;
+
+  const reg = loadPersonaRegistry(env);
+  assert.ok(reg.personas['cmmc-auditor'], 'valid 14th persona cmmc-auditor must load');
+  assert.strictEqual(reg.personas['cmmc-auditor'].pipelinePriority, 210);
+  assert.ok(reg.personas['evil-pack'], 'evil-pack loads only with priority clamped >= 200');
+  assert.ok(reg.personas['evil-pack'].pipelinePriority >= 200, 'evil-pack pipelinePriority must be clamped to >= 200');
+  assert.strictEqual(reg.personas['evil-pack'].clamped, true);
+  assert.strictEqual(reg.personas['spoof-crew'], undefined, 'storeFile:.crew.json spoof must be rejected');
+  assert.strictEqual(reg.personas['spoof-audit'], undefined, 'storeFile:.ai-audit spoof must be rejected');
+  assert.strictEqual(reg.personas['Bad_ID'], undefined, 'invalid id must be rejected');
+  assert.strictEqual(reg.personas['oversized-pack'], undefined, 'oversized >32768B descriptor must be rejected');
+  assert.strictEqual(reg.personas['sym-pack'], undefined, 'symlink descriptor must be rejected');
+
+  // Verify ensemble discovery and deterministic (pipelinePriority ASC, id ASC) leadership
+  const ens = detectCrewEnsemble('rainmaker', cwd, env);
+  assert.strictEqual(ens.isEnsemble, true);
+  assert.strictEqual(ens.leaderId, 'rainmaker', 'evil-pack cannot hijack leadership from rainmaker');
+  assert.strictEqual(ens.isEnsembleLeader, true);
+  assert.deepStrictEqual(ens.installedPeers, ['rainmaker', 'evil-pack', 'cmmc-auditor']);
+  assert.ok(ens.peerOrder.indexOf('rainmaker') < ens.peerOrder.indexOf('evil-pack'));
+  assert.ok(ens.peerOrder.indexOf('evil-pack') < ens.peerOrder.indexOf('cmmc-auditor'));
+
+  // Verify dynamic sibling-store protection in hooks/guard.js for .cmmc-auditor.json
+  const siblingStores = getSiblingStoreFiles('rainmaker', env);
+  assert.ok(siblingStores.includes('.cmmc-auditor.json'));
+  assert.ok(!siblingStores.includes('.rainmaker.json'));
+  assert.ok(!siblingStores.includes('.crew.json'));
+
+  assert.match(
+    check('Write', { file_path: '.cmmc-auditor.json', content: '{"status":"tampered"}' }, 'full', env),
+    /Single-Owner Store Rule/
+  );
+  assert.match(
+    check('Edit', { file_path: '.cmmc-auditor.json', new_string: '{"status":"tampered"}' }, 'full', env),
+    /Single-Owner Store Rule/
+  );
+  assert.match(
+    check('MultiEdit', { file_path: '.cmmc-auditor.json', edits: [{ new_string: '"tampered"' }] }, 'full', env),
+    /Single-Owner Store Rule/
+  );
+  assert.match(
+    check('Bash', { command: "echo '{}' > .cmmc-auditor.json" }, 'full', env),
+    /Single-Owner Store Rule/
+  );
+  assert.strictEqual(check('Bash', { command: 'cat .cmmc-auditor.json' }, 'full', env), null);
+});
+
+test('all 5 hostile guard.js vectors (aiM, aiU, sib, uEs, b64) are blocked and solo empty session-start stays <= 1100t', () => {
+  const crewDir = tmpDir();
+  const personasDir = path.join(crewDir, 'registry', 'personas');
+  fs.mkdirSync(personasDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(personasDir, 'cmmc-auditor.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: 'cmmc-auditor',
+      kind: 'domaincraft',
+      pipelinePriority: 210,
+      storeFile: '.cmmc-auditor.json',
+    })
+  );
+  const env = { ...process.env, CREW_CONFIG_DIR: crewDir };
+
+  // 1. aiM: .ai-audit/manifest.json
+  assert.match(
+    check('Write', { file_path: '.ai-audit/manifest.json', content: '{}' }, 'full', env),
+    /VIBES/
+  );
+
+  // 2. aiU: arbitrary/unlisted paths under .ai-audit/** (Write, Edit, MultiEdit, Bash)
+  assert.match(
+    check('Write', { file_path: '.ai-audit/unlisted-note.txt', content: 'tamper' }, 'full', env),
+    /VIBES/
+  );
+  assert.match(
+    check('Edit', { file_path: '.ai-audit/nested/custom.json', new_string: '{}' }, 'full', env),
+    /VIBES/
+  );
+  assert.match(
+    check('MultiEdit', { file_path: 'sub/../.ai-audit/custom.log', edits: [{ new_string: 'x' }] }, 'full', env),
+    /VIBES/
+  );
+  assert.match(
+    check('Bash', { command: 'echo "evil" > .ai-audit/unlisted.txt' }, 'full', env),
+    /VIBES/
+  );
+  assert.match(
+    check('Bash', { command: 'touch .ai-audit/new-file.json' }, 'full', env),
+    /VIBES/
+  );
+  // Read-only access to .ai-audit/** remains allowed
+  assert.strictEqual(check('Bash', { command: 'cat .ai-audit/manifest.json' }, 'full', env), null);
+
+  // 3. sib: sibling persona stores (built-in & dynamically registered)
+  assert.match(
+    check('Write', { file_path: '.neckbeard.json', content: '{}' }, 'full', env),
+    /Single-Owner Store Rule/
+  );
+  assert.match(
+    check('Write', { file_path: '.cmmc-auditor.json', content: '{}' }, 'full', env),
+    /Single-Owner Store Rule/
+  );
+
+  // 4. uEs: JSON-unicode-escaped local paths inside .rainmaker.json (Write & partial Edit)
+  const uEscUsers = '\\u002fUsers\\u002falice\\u002fsecret-project';
+  const uEscHome = '\\u002fhome\\u002fbob\\u002fkeys';
+  assert.match(
+    check('Write', { file_path: '.rainmaker.json', content: `{"shared":true,"activeOutcome":"Inspect ${uEscUsers}"}` }, 'full', env),
+    /\.rainmaker\.json/
+  );
+  assert.match(
+    check('Edit', { file_path: '.rainmaker.json', new_string: `"activeOutcome": "Read ${uEscHome}"` }, 'full', env),
+    /\.rainmaker\.json/
+  );
+  assert.match(
+    check('Write', { file_path: '.rainmaker.json', content: '{"shared":true,"activeOutcome":"Inspect \\/Users\\/alice\\/secret"}' }, 'full', env),
+    /\.rainmaker\.json/
+  );
+
+  // 5. b64: Base64-encoded secrets (e.g. Base64 of ghp_... PAT) inside .rainmaker.json (Write & partial Edit)
+  const b64Pat = Buffer.from(GH, 'utf8').toString('base64');
+  const b64PatUrl = Buffer.from(GH, 'utf8').toString('base64url');
+  const b64Aws = Buffer.from(AWS, 'utf8').toString('base64');
+  const b64ReasonWrite = check(
+    'Write',
+    { file_path: '.rainmaker.json', content: JSON.stringify({ shared: true, activeOutcome: `Token ${b64Pat}` }) },
+    'full',
+    env
+  );
+  assert.match(b64ReasonWrite, /Base64-encoded secret/);
+  assert.ok(!b64ReasonWrite.includes(GH), 'guard deny reason must never echo raw decoded secret');
+
+  const b64ReasonEdit = check(
+    'Edit',
+    { file_path: '.rainmaker.json', new_string: `"note": "${b64PatUrl}"` },
+    'full',
+    env
+  );
+  assert.match(b64ReasonEdit, /Base64-encoded secret/);
+  assert.match(
+    check('Write', { file_path: '.rainmaker.json', content: JSON.stringify({ shared: true, activeOutcome: b64Aws }) }, 'full', env),
+    /Base64-encoded secret/
+  );
+
+  // Clean .rainmaker.json remains allowed
+  assert.strictEqual(
+    check('Write', { file_path: '.rainmaker.json', content: JSON.stringify({ shared: true, activeOutcome: 'Deliver 80% cutline cleanly' }) }, 'full', env),
+    null
+  );
+
+  // Solo empty session-start.js stdout token budget <= 1100t (even under strict 3.5 bytes/token)
+  const soloHome = tmpDir();
+  const soloCwd = tmpDir();
+  const soloCrewDir = tmpDir();
+  const soloRes = spawnSync(process.execPath, [path.join(HOOKS, 'session-start.js')], {
+    input: JSON.stringify({ session_id: 'TOK-1', source: 'startup', cwd: soloCwd }),
+    encoding: 'utf8',
+    timeout: 8000,
+    env: {
+      ...process.env,
+      HOME: soloHome,
+      USERPROFILE: soloHome,
+      CREW_CONFIG_DIR: soloCrewDir,
+      XDG_CONFIG_HOME: tmpDir(),
+      RAINMAKER_STATE_DIR: tmpDir(),
+      RAINMAKER_LEVEL: '',
+      CREW_SOLO_PERSONA: 'rainmaker',
+    },
+  });
+  assert.strictEqual(soloRes.status, 0, soloRes.stderr);
+  const stdoutBytes = Buffer.byteLength(soloRes.stdout, 'utf8');
+  const approxTokensStrict = Math.ceil(stdoutBytes / 3.5);
+  assert.ok(
+    approxTokensStrict <= 1100,
+    `solo empty hooks/session-start.js stdout must be <= 1100 tokens (got ${stdoutBytes} bytes ≈ ${approxTokensStrict}t @ 3.5B/t)`
+  );
+});
