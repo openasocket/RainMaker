@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "projectSlug": "rainmaker",
+  "teamGroup": "THE CREW",
+  "role": "build-product-pm",
+  "canonicalAgentName": "Rainmaker-Antigravity",
+  "harness": "antigravity",
+  "upstreamDeps": [
+    "crew-app",
+    "headhoncho"
+  ],
+  "downstreamSubscribers": [
+    "crew-app",
+    "propellerhead",
+    "neckbeard",
+    "hipster",
+    "edgelord",
+    "infrasmith",
+    "storyteller",
+    "cloutchaser",
+    "userchamp",
+    "redline",
+    "measureup",
+    "dealmaker"
+  ],
+  "canonContracts": [
+    "crew-wire-protocol-v2",
+    "3-tier-memory-v1",
+    "crew-spark-v1",
+    "vv-attribution-model",
+    "brand-typography-didot"
+  ]
+}
