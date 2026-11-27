@@ -8,6 +8,7 @@ description: >
   marked delivered. Use for /rainmaker-roi, "token ROI", "value delivered vs
   spend", or "audit backlog delivery".
 argument-hint: "[summary|verify <task-id>|budget <usd>]"
+disable-model-invocation: true
 ---
 
 # RainMaker Outcome & Unit-Economics ROI Auditor (`/rainmaker-roi`)

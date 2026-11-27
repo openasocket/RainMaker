@@ -417,7 +417,7 @@ test('Smart Singleton vs. Multi-Peer Ensemble Coexistence in SessionStart and Su
   // 1. Singleton mode (clean HOME + no peer stores in cwd)
   const soloHome = tmpDir();
   const soloCwd = tmpDir();
-  const soloEnv = { ...process.env, HOME: soloHome, USERPROFILE: soloHome, RAINMAKER_STATE_DIR: tmpDir(), XDG_CONFIG_HOME: tmpDir() };
+  const soloEnv = { ...process.env, HOME: soloHome, USERPROFILE: soloHome, RAINMAKER_STATE_DIR: tmpDir(), XDG_CONFIG_HOME: tmpDir(), CREW_ACTIVE_PERSONA: 'rainmaker' };
   delete soloEnv.CREW_SOLO_PERSONA;
   delete soloEnv.CLAUDE_CONFIG_DIR;
   delete soloEnv.CODEX_HOME;
@@ -441,7 +441,7 @@ test('Smart Singleton vs. Multi-Peer Ensemble Coexistence in SessionStart and Su
   fs.mkdirSync(path.join(ensHome, '.claude', 'plugins', 'marketplaces', 'neckbeard'), { recursive: true });
   fs.mkdirSync(path.join(ensHome, '.codex', 'plugins', 'cache', 'propellerhead'), { recursive: true });
   fs.writeFileSync(path.join(ensCwd, '.neckbeard.json'), JSON.stringify({ shared: true, load: '200 rps' }));
-  const ensEnv = { ...process.env, HOME: ensHome, USERPROFILE: ensHome, RAINMAKER_STATE_DIR: tmpDir(), XDG_CONFIG_HOME: tmpDir() };
+  const ensEnv = { ...process.env, HOME: ensHome, USERPROFILE: ensHome, RAINMAKER_STATE_DIR: tmpDir(), XDG_CONFIG_HOME: tmpDir(), CREW_ENABLED: '1' };
   delete ensEnv.CREW_SOLO_PERSONA;
   delete ensEnv.CLAUDE_CONFIG_DIR;
   delete ensEnv.CODEX_HOME;
@@ -1179,7 +1179,7 @@ test('§4.5 dynamic peer discovery, anti-hijack invariants, and dynamic sibling-
     XDG_CONFIG_HOME: tmpDir(),
     RAINMAKER_STATE_DIR: tmpDir(),
   };
-  delete env.CREW_SOLO_PERSONA;
+  delete env.CREW_SOLO_PERSONA; env.CREW_ENABLED = '1';
   delete env.CLAUDE_CONFIG_DIR;
   delete env.CODEX_HOME;
   delete env.COPILOT_HOME;
@@ -1279,7 +1279,7 @@ test('anti-hijack: reserved platform IDs (crew, ai-audit, maestro, all, coordina
     XDG_CONFIG_HOME: tmpDir(),
     RAINMAKER_STATE_DIR: tmpDir(),
   };
-  delete env.CREW_SOLO_PERSONA;
+  delete env.CREW_SOLO_PERSONA; env.CREW_ENABLED = '1';
   delete env.CLAUDE_CONFIG_DIR;
   delete env.CODEX_HOME;
   delete env.COPILOT_HOME;
