@@ -1,10 +1,19 @@
 {
   "name": "rainmaker",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "The smallest scope that delivers measurable user and business value, cuts 80% of speculative ceremony, and holds engineering spend accountable to verified outcomes.",
   "author": {
     "name": "rainmaker contributors"
   },
-  "keywords": ["product-management", "value-engineering", "scope-cutline", "roi", "multi-agent-crew", "vibes"],
-  "hooks": ["./hooks/claude-hooks.json"]
+  "keywords": [
+    "product-management",
+    "value-engineering",
+    "scope-cutline",
+    "roi",
+    "multi-agent-crew",
+    "vibes"
+  ],
+  "hooks": [
+    "./hooks/claude-hooks.json"
+  ]
 }

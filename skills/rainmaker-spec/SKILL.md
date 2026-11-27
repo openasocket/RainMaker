@@ -7,6 +7,7 @@ description: >
   and Measured gates before decomposition or coding starts. Use for
   /rainmaker-spec, "write task spec", "assign to crew", or "scope this feature".
 argument-hint: "[task-id or feature request]"
+disable-model-invocation: true
 ---
 
 # RainMaker Crew Task & Wire Specification Emitter (`/rainmaker-spec`)

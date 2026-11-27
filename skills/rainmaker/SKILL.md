@@ -8,6 +8,7 @@ description: >
   "value val", "valentino", "valentina", "cut scope", "is this worth building",
   "what is the ROI", or "prioritize". Levels: lite, full (default), paranoid, off.
 argument-hint: "[lite|full|paranoid|off|persona valentino|valentina|outcome <text>|cutline <text>|triage|roi|crew|share on|off]"
+disable-model-invocation: true
 ---
 
 # RainMaker (`Value Val` — Value-Based Valentino / Valentina)

@@ -8,6 +8,7 @@ description: >
   /rainmaker-market, "market analysis", "competitive teardown", "who is this for",
   or "why should we build this".
 argument-hint: "[feature, product, or market segment]"
+disable-model-invocation: true
 ---
 
 # RainMaker Market, User & Competitive Intelligence (`/rainmaker-market`)

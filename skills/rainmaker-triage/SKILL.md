@@ -7,6 +7,7 @@ description: >
   and updates .rainmaker.json approvedBacklog and cutline. Use for
   /rainmaker-triage, "triage inbox", "prioritize backlog", or "drain crew inbox".
 argument-hint: "[all|promote|defer|cut]"
+disable-model-invocation: true
 ---
 
 # RainMaker Shared Inbox Triage & Cutline Gatekeeper (`/rainmaker-triage`)

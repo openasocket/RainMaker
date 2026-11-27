@@ -7,6 +7,7 @@ description: >
   rails. Use for /rainmaker-memory, /rainmaker memory, "inspect memory",
   "pin preference", or "forget dead-end".
 argument-hint: "[inspect|pin <id>|edit <id> <text>|forget <id>|reset]"
+disable-model-invocation: true
 ---
 
 # RainMaker Unified 3-Tier Memory Inspector & Controls (`/rainmaker-memory`)
