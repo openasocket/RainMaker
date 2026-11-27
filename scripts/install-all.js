@@ -9,6 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { syncCursorHarness, mergeCursorHooksJson } = require('./cursor-sync');
 
 const ROOT = path.resolve(__dirname, '..');
 const REPO_SLUG = 'openasocket/RainMaker';
@@ -26,6 +27,8 @@ const SYNC_ITEMS = [
   'plugin.json',
   'gemini-extension.json',
   '.claude-plugin',
+  '.cursor-plugin',
+  'rules',
   '.codex-plugin',
   '.github',
   '.grok-plugin',
@@ -768,6 +771,7 @@ function syncAllHarnesses(options = {}) {
     syncGeminiCli(bins.gemini, home, version, opts),
     syncCopilotCli(bins.copilot, version, opts),
     ...syncPiAndOpenCode(bins, home, version, opts),
+    syncCursorHarness({ rootDir: ROOT, pluginId: 'rainmaker', version, env, home, dryRun, syncItems: SYNC_ITEMS }),
   ];
 
   const registry = registerPersonaPresence({ env, dryRun, rootDir: ROOT });
@@ -827,6 +831,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  syncCursorHarness,
+  mergeCursorHooksJson,
   SYNC_ITEMS,
   GROK_PLUGIN_ID_RE,
   findBinaryOnPath,
