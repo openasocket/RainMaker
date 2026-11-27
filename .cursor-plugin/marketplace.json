@@ -1,0 +1,17 @@
+{
+  "name": "rainmaker",
+  "owner": {
+    "name": "rainmaker contributors"
+  },
+  "metadata": {
+    "description": "The smallest scope that delivers measurable user and business value, cuts 80% of speculative ceremony, and holds engineering spend accountable to verified outcomes.",
+    "version": "0.1.3"
+  },
+  "plugins": [
+    {
+      "name": "rainmaker",
+      "source": "./",
+      "description": "The smallest scope that delivers measurable user and business value, cuts 80% of speculative ceremony, and holds engineering spend accountable to verified outcomes."
+    }
+  ]
+}
