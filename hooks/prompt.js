@@ -22,9 +22,19 @@ const {
   normalizePersona,
   personaLabel,
   defaultPersona,
+  stateDir,
   emitContext,
   rules,
 } = require('./lib');
+const {
+  detectCrewEnsemble,
+  shouldDeferSessionStart,
+  matchesPersonaIntent,
+  isPersonaHydrated,
+  markPersonaHydrated,
+  clearPersonaHydrated,
+} = require('./ensemble');
+const { buildFullRainmakerContext } = require('./session-start');
 const {
   readLedger,
   writeLedger,
@@ -326,14 +336,31 @@ function handleSubcommand(cmd, cwd, env = process.env) {
 async function main() {
   const input = await readInput();
   const cmd = parseCommand(input.prompt);
-  if (!cmd) return;
   const id = input.session_id;
   const cwd = input.cwd || process.cwd();
   const current = readLevel(id);
+  const sDir = stateDir();
+
+  if (!cmd) {
+    if (current === 'off') return;
+    const ensembleInfo = detectCrewEnsemble('rainmaker', cwd, process.env);
+    if (
+      shouldDeferSessionStart(ensembleInfo, process.env) &&
+      !isPersonaHydrated('rainmaker', id, sDir) &&
+      matchesPersonaIntent('rainmaker', input.prompt)
+    ) {
+      markPersonaHydrated('rainmaker', id, sDir);
+      const hydrated = buildFullRainmakerContext(input, process.env, ensembleInfo, current);
+      if (hydrated) emitContext('UserPromptSubmit', hydrated);
+    }
+    return;
+  }
+
   const cfg = readLedger(cwd);
   const persona = (cfg && cfg.persona) || defaultPersona();
 
   if (typeof cmd === 'object' && cmd.action) {
+    markPersonaHydrated('rainmaker', id, sDir);
     emitContext('UserPromptSubmit', handleSubcommand(cmd, cwd));
     return;
   }
@@ -348,6 +375,11 @@ async function main() {
 
   const next = cmd === 'on' ? (current === 'off' ? 'full' : current) : cmd;
   writeLevel(id, next);
+  if (next === 'off') {
+    clearPersonaHydrated('rainmaker', id, sDir);
+  } else {
+    markPersonaHydrated('rainmaker', id, sDir);
+  }
   emitContext(
     'UserPromptSubmit',
     next === 'off'
