@@ -1,10 +1,16 @@
 'use strict';
-// SubagentStart: session context never reaches spawned child subagents automatically,
-// so hand them the active RainMaker (Value Val) ruleset (adapted for Singleton vs. Ensemble mode),
-// activeOutcome, and explicit scope cutline so worker subagents never build features below the cutline.
-// RAINMAKER_SUBAGENTS=0 turns this off.
+// SubagentStart: inject RainMaker ruleset only when the spawned subagent matches RainMaker
+// (or in Singleton / CREW_EAGER_LOAD=1 mode). Skips utility subagents (Explore/Plan/research)
+// and sibling Crew persona subagents to avoid multi-thousand-token context bloat.
+// RAINMAKER_SUBAGENTS=0 turns this off completely.
 
-const { readInput, readLevel, defaultPersona, emitContext, rules, detectCrewEnsemble, formatEnsembleRules } = require('./lib');
+const { readInput, readLevel, defaultPersona, emitContext, rules } = require('./lib');
+const {
+  detectCrewEnsemble,
+  formatEnsembleRules,
+  formatEnsembleRosterIndex,
+  decideSubagentInjection,
+} = require('./ensemble');
 const { readLedger, formatLedgerContext } = require('./ledger');
 const { buildMemoryInjection } = require('./memory');
 
@@ -15,9 +21,17 @@ const { buildMemoryInjection } = require('./memory');
   if (level === 'off') return;
 
   const cwd = input.cwd || process.cwd();
+  const ensembleInfo = detectCrewEnsemble('rainmaker', cwd, process.env);
+  const mode = decideSubagentInjection('rainmaker', input, ensembleInfo, process.env);
+  if (mode === 'skip') return;
+  if (mode === 'roster') {
+    const roster = formatEnsembleRosterIndex(ensembleInfo);
+    if (roster) emitContext('SubagentStart', roster);
+    return;
+  }
+
   const cfg = readLedger(cwd);
   const persona = (cfg && cfg.persona) || defaultPersona();
-  const ensembleInfo = detectCrewEnsemble('rainmaker', cwd, process.env);
   let text = formatEnsembleRules(rules(level, persona), ensembleInfo);
 
   try {

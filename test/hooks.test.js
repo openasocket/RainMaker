@@ -58,6 +58,11 @@ const GH = 'ghp_' + 'a'.repeat(36);
 
 function run(hook, input, env = {}) {
   const childEnv = { ...process.env, RAINMAKER_LEVEL: '' };
+  delete childEnv.RAINMAKER_SUBAGENTS;
+  delete childEnv.CREW_EAGER_LOAD;
+  if ((!env.HOME || env.HOME === process.env.HOME) && !('CREW_SOLO_PERSONA' in env)) {
+    childEnv.CREW_SOLO_PERSONA = 'rainmaker';
+  }
   Object.assign(childEnv, env);
   const r = spawnSync(process.execPath, [path.join(HOOKS, hook)], {
     input: JSON.stringify(input),
@@ -453,12 +458,25 @@ test('Smart Singleton vs. Multi-Peer Ensemble Coexistence in SessionStart and Su
   assert.ok(ensStart.includes('Governance: HeadHoncho'));
   assert.ok(ensStart.includes('Ship & Run: InfraSmith, UserChamp, RedLine'));
   assert.ok(ensStart.includes('Growth: StoryTeller, CloutChaser, MeasureUp, DealMaker'));
-  assert.ok(ensStart.includes('When acting as the lead specialist for this domain (or when invoked directly via its slash command / subagent), end your reply with the value targeted, the scope cut, and the acceptance proof.'));
+  assert.ok(ensStart.includes('Lazy persona loading active'));
   assert.ok(!ensStart.includes('End every reply with the value targeted'));
   assert.ok(ensStart.includes('Crew Peers [active]'));
 
-  const ensSub = run('subagent-start.js', { session_id: 'ENS-1', cwd: ensCwd }, ensEnv).hookSpecificOutput.additionalContext;
+  // Lazy hydration on UserPromptSubmit: unrelated prompt emits nothing; matching prompt hydrates ONCE
+  assert.strictEqual(run('prompt.js', { session_id: 'ENS-1', cwd: ensCwd, prompt: 'list git branches' }, ensEnv), null);
+  const hydrated = run('prompt.js', { session_id: 'ENS-1', cwd: ensCwd, prompt: 'prioritize MVP scope and ROI cutline' }, ensEnv).hookSpecificOutput.additionalContext;
+  assert.ok(hydrated.includes('When acting as the lead specialist for this domain (or when invoked directly via its slash command / subagent), end your reply with the value targeted, the scope cut, and the acceptance proof.'));
+  assert.strictEqual(run('prompt.js', { session_id: 'ENS-1', cwd: ensCwd, prompt: 'check scope backlog again' }, ensEnv), null);
+
+  // SubagentStart scopes strictly by agent_type: skips Explore & sibling personas, injects full on matching persona
+  assert.strictEqual(run('subagent-start.js', { session_id: 'ENS-1', cwd: ensCwd, agent_type: 'Explore' }, ensEnv), null);
+  assert.strictEqual(run('subagent-start.js', { session_id: 'ENS-1', cwd: ensCwd, agent_type: 'neckbeard' }, ensEnv), null);
+  const ensSub = run('subagent-start.js', { session_id: 'ENS-1', cwd: ensCwd, agent_type: 'rainmaker' }, ensEnv).hookSpecificOutput.additionalContext;
   assert.ok(ensSub.includes('When acting as the lead specialist for this domain'));
+
+  // Explicit CREW_EAGER_LOAD=1 preserves upfront loading
+  const eagerStart = run('session-start.js', { session_id: 'ENS-EAGER', source: 'startup', cwd: ensCwd }, { ...ensEnv, CREW_EAGER_LOAD: '1' }).hookSpecificOutput.additionalContext;
+  assert.ok(eagerStart.includes('When acting as the lead specialist for this domain (or when invoked directly via its slash command / subagent), end your reply with the value targeted, the scope cut, and the acceptance proof.'));
 
   // 3. Non-leader ensemble helper check: no duplicate Ensemble header and no Crew Peers [active] summary
   const nonLeaderRules = formatEnsembleRules(rules('full', 'valentina'), {
@@ -499,12 +517,16 @@ test('13-persona leader election: HeadHoncho wins leaderId over RainMaker and su
   assert.strictEqual(infoA.isEnsembleLeader, false);
   assert.deepStrictEqual(infoA.installedPeers, ['headhoncho', 'rainmaker']);
 
-  const startA = run('session-start.js', { session_id: 'HH-1', source: 'startup', cwd: cwdA }, envA).hookSpecificOutput.additionalContext;
+  // Non-leader defers on SessionStart (0 bytes) in default lazy mode, and emits adapted rules when CREW_EAGER_LOAD=1 or matching subagent
+  assert.strictEqual(run('session-start.js', { session_id: 'HH-1', source: 'startup', cwd: cwdA }, envA), null);
+  assert.strictEqual(run('subagent-start.js', { session_id: 'HH-1', cwd: cwdA }, envA), null);
+
+  const startA = run('session-start.js', { session_id: 'HH-EAGER', source: 'startup', cwd: cwdA }, { ...envA, CREW_EAGER_LOAD: '1' }).hookSpecificOutput.additionalContext;
   assert.ok(!startA.includes('[Crew Universe Ensemble Active:'), 'RainMaker must not emit duplicate Ensemble Leader banner when HeadHoncho is active');
   assert.ok(!startA.includes('Crew Peers [active]'), 'RainMaker must not emit duplicate Crew Peers summary when non-leader');
   assert.ok(startA.includes('When acting as the lead specialist for this domain'));
 
-  const subA = run('subagent-start.js', { session_id: 'HH-1', cwd: cwdA }, envA).hookSpecificOutput.additionalContext;
+  const subA = run('subagent-start.js', { session_id: 'HH-1', cwd: cwdA, agent_type: 'rainmaker' }, envA).hookSpecificOutput.additionalContext;
   assert.ok(!subA.includes('[Crew Universe Ensemble Active:'));
   assert.ok(!subA.includes('Crew Peers [active]'));
 

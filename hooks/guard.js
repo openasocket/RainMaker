@@ -326,11 +326,22 @@ function checkRainmakerFragment(tool, text, enforceDeliveryGate) {
   return null;
 }
 
+const ACTIVE_PERSONA_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
+function getActiveCrewPersona(env = process.env) {
+  const raw = String((env && (env.CREW_PERSONA_ID || env.CREW_ACTIVE_PERSONA)) || '').trim().toLowerCase();
+  return ACTIVE_PERSONA_RE.test(raw) ? raw : '';
+}
+
 function findCrewStoreTamper(tool, input, level = 'full', env = process.env) {
   const i = input || {};
   const safeEnv = env || process.env;
   const enforceDeliveryGate = level === 'paranoid' || safeEnv.RAINMAKER_GATEKEEPER === '1';
-  const siblingStores = getSiblingStoreFiles('rainmaker', safeEnv);
+  const activePersona = getActiveCrewPersona(safeEnv);
+  const storeOwner = activePersona || 'rainmaker';
+  const siblingStores = getSiblingStoreFiles(storeOwner, safeEnv);
+  const blockedFromRainmakerStore =
+    safeEnv.RAINMAKER_ROLE === 'worker' || (Boolean(activePersona) && activePersona !== 'rainmaker');
 
   if (FILE_WRITE_TOOLS.has(tool)) {
     const rawPath = String(i.file_path || i.notebook_path || '');
@@ -350,7 +361,7 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env) {
 
     // 2. Single-Owner PM Gatekeeper check on .rainmaker.json
     if (fileMatchesBasename(norm, RAINMAKER_FILE)) {
-      if (safeEnv.RAINMAKER_ROLE === 'worker') {
+      if (blockedFromRainmakerStore) {
         return `rainmaker blocked this ${tool} to .rainmaker.json: only Value Val (RainMaker) may mutate .rainmaker.json. Deposit proposals in .rainmaker-inbox.jsonl instead.`;
       }
       if (tool === 'Write') {
@@ -399,7 +410,7 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env) {
       const rainmakerRedirect = redirects.some((r) => fileMatchesBasename(r.target, RAINMAKER_FILE));
       const rainmakerMutated = segmentReferencesFile(normSeg, RAINMAKER_FILE) && POLICY_MUTATOR_RE.test(normSeg);
       if (rainmakerRedirect || rainmakerMutated) {
-        if (safeEnv.RAINMAKER_ROLE === 'worker') {
+        if (blockedFromRainmakerStore) {
           return 'rainmaker blocked this Bash mutation to .rainmaker.json: only Value Val (RainMaker) may mutate .rainmaker.json. Deposit proposals in .rainmaker-inbox.jsonl instead.';
         }
         const sens = findSensitiveIssue(rawSeg);

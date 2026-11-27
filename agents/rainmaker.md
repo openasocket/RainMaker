@@ -8,6 +8,7 @@ description: >
   market value, drain .rainmaker-inbox.jsonl, compute ValueScore, enforce an 80%
   scope cutline in .rainmaker.json, and hold token/engineering spend accountable
   to verified user outcomes.
+disallowedTools: Agent, Task, TeamCreate
 ---
 
 # RainMaker Subagent (`Value Val` — Value-Based Valentino / Valentina)
