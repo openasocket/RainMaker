@@ -11,6 +11,8 @@ const LEVELS = ['lite', 'full', 'paranoid'];
 const DEFAULT_LEVEL = 'full';
 const PERSONAS = ['valentina', 'valentino'];
 const DEFAULT_PERSONA = 'valentina';
+const VALID_TOOLING_MODES = ['auto', 'enabled', 'disabled'];
+const MAX_TOOLING_JSON_BYTES = 524288;
 
 function normalizeLevel(value) {
   const v = String(value || '').trim().toLowerCase();
@@ -23,6 +25,15 @@ function normalizePersona(value) {
   if (v === 'valentino' || v === 'val') return 'valentino';
   if (v === 'valentina') return 'valentina';
   return null;
+}
+
+function normalizeToolingMode(raw, { allowEmpty = true } = {}) {
+  if (raw === undefined || raw === null) return allowEmpty ? 'auto' : null;
+  const v = String(raw).trim().toLowerCase();
+  if (!v) return allowEmpty ? 'auto' : null;
+  if (v === 'true' || v === 'on' || v === '1' || v === 'yes') return 'enabled';
+  if (v === 'false' || v === 'off' || v === '0' || v === 'no') return 'disabled';
+  return VALID_TOOLING_MODES.includes(v) ? v : null;
 }
 
 function personaLabel(persona) {
@@ -50,6 +61,226 @@ function claudeDir(env = process.env) {
 
 function telemetryDir(env = process.env) {
   return path.join(configBase(env), 'rainmaker', 'telemetry');
+}
+
+function rainmakerConfigPath(env = process.env) {
+  return path.join(configBase(env), 'rainmaker', 'config.json');
+}
+
+function readRegularJsonBounded(filePath, maxBytes = MAX_TOOLING_JSON_BYTES) {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > maxBytes) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeRegularPromptFile(rawPath) {
+  if (typeof rawPath !== 'string') return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
+  try {
+    const resolved = path.resolve(trimmed);
+    const st = fs.lstatSync(resolved);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    return resolved;
+  } catch {
+    return null;
+  }
+}
+
+function findExecutableOnPath(binaryName, env = process.env) {
+  if (typeof binaryName !== 'string' || !binaryName || /[/\\]/.test(binaryName)) return null;
+  const safeEnv = env || process.env;
+  const rawPath = typeof safeEnv.PATH === 'string' ? safeEnv.PATH : '';
+  if (!rawPath) return null;
+  const dirs = rawPath.split(path.delimiter).filter(Boolean);
+  const isWin = process.platform === 'win32';
+  const exts = isWin
+    ? (safeEnv.PATHEXT ? safeEnv.PATHEXT.split(';').filter(Boolean) : ['.exe', '.cmd', '.bat', '.com'])
+    : [''];
+
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, isWin ? `${binaryName}${ext}` : binaryName);
+      try {
+        const st = fs.statSync(candidate);
+        if (!st.isFile()) continue;
+        if (!isWin) fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      } catch {
+        continue;
+      }
+    }
+  }
+  return null;
+}
+
+function readToolingConfig(env = process.env) {
+  const safeEnv = env || process.env;
+  const cfg = readRegularJsonBounded(rainmakerConfigPath(safeEnv), 32768);
+  const persisted = cfg && cfg.tooling && typeof cfg.tooling === 'object' ? cfg.tooling : {};
+  const reg = readRegularJsonBounded(path.join(crewConfigDir(safeEnv), 'registry.json'), MAX_TOOLING_JSON_BYTES);
+  const exec = reg && reg.executiveModel && typeof reg.executiveModel === 'object' ? reg.executiveModel : {};
+  const integration = exec.toolingIntegration && typeof exec.toolingIntegration === 'object' ? exec.toolingIntegration : {};
+
+  const sloptimize =
+    normalizeToolingMode(safeEnv.CREW_SLOPTIMIZE_MODE, { allowEmpty: false }) ||
+    normalizeToolingMode(persisted.sloptimize, { allowEmpty: false }) ||
+    normalizeToolingMode(integration.sloptimize, { allowEmpty: false }) ||
+    'auto';
+
+  const graphNavigation =
+    normalizeToolingMode(safeEnv.CREW_GRAPH_NAVIGATION_MODE, { allowEmpty: false }) ||
+    normalizeToolingMode(persisted.graphNavigation, { allowEmpty: false }) ||
+    normalizeToolingMode(integration.graphNavigation, { allowEmpty: false }) ||
+    'auto';
+
+  const sloptimizePromptPath = [
+    safeEnv.CREW_SLOPTIMIZE_PROMPT,
+    persisted.sloptimizePromptPath,
+    integration.sloptimizePromptPath,
+    exec.sloptimizePromptPath,
+  ].map(sanitizeRegularPromptFile).find(Boolean) || null;
+
+  const graphNavigationPromptPath = [
+    safeEnv.CREW_GRAPH_NAVIGATION_PROMPT,
+    persisted.graphNavigationPromptPath,
+    integration.graphNavigationPromptPath,
+    exec.graphNavigationPromptPath,
+  ].map(sanitizeRegularPromptFile).find(Boolean) || null;
+
+  return { sloptimize, graphNavigation, sloptimizePromptPath, graphNavigationPromptPath };
+}
+
+function resolveToolingRuntime(cwd = process.cwd(), env = process.env) {
+  const safeEnv = env || process.env;
+  const targetCwd = cwd || process.cwd();
+  const cfg = readToolingConfig(safeEnv);
+  const stBin = findExecutableOnPath('st', safeEnv);
+  const rgfBin = findExecutableOnPath('rustygraphify', safeEnv);
+
+  let hasLocalGraph = false;
+  try {
+    const graphSt = fs.lstatSync(path.join(targetCwd, 'rustygraphify-out', 'graph.json'));
+    hasLocalGraph = !graphSt.isSymbolicLink() && graphSt.isFile();
+  } catch {
+    hasLocalGraph = false;
+  }
+  const hasSlopServer = Boolean(String(safeEnv.SLOP_SERVER_URL || '').trim());
+
+  let sloptimize;
+  if (String(safeEnv.ST_DISABLED || '').trim() === '1') {
+    sloptimize = {
+      mode: cfg.sloptimize,
+      active: false,
+      disabled: true,
+      binaryPath: null,
+      promptPath: null,
+      reason: 'st-disabled-env',
+    };
+  } else if (String(safeEnv.CREW_SLOPTIMIZE_ENABLED || '').trim() === '0' || cfg.sloptimize === 'disabled') {
+    sloptimize = {
+      mode: 'disabled',
+      active: false,
+      disabled: true,
+      binaryPath: null,
+      promptPath: null,
+      reason: 'disabled',
+    };
+  } else if (String(safeEnv.CREW_SLOPTIMIZE_ENABLED || '').trim() === '1') {
+    sloptimize = {
+      mode: cfg.sloptimize,
+      active: true,
+      disabled: false,
+      binaryPath: stBin,
+      promptPath: sanitizeRegularPromptFile(cfg.sloptimizePromptPath),
+      reason: 'crew-enabled',
+    };
+  } else if (stBin) {
+    sloptimize = {
+      mode: cfg.sloptimize,
+      active: true,
+      disabled: false,
+      binaryPath: stBin,
+      promptPath: sanitizeRegularPromptFile(cfg.sloptimizePromptPath),
+      reason: 'verified-path',
+    };
+  } else {
+    sloptimize = {
+      mode: cfg.sloptimize,
+      active: false,
+      disabled: false,
+      binaryPath: null,
+      promptPath: null,
+      reason: 'st-not-found',
+    };
+  }
+
+  let graphNavigation;
+  if (String(safeEnv.CREW_GRAPH_NAVIGATION_ENABLED || '').trim() === '0' || cfg.graphNavigation === 'disabled') {
+    graphNavigation = {
+      mode: 'disabled',
+      active: false,
+      disabled: true,
+      hasSt: Boolean(stBin),
+      hasRustyGraphify: Boolean(rgfBin),
+      hasLocalGraph,
+      hasSlopServer,
+      promptPath: null,
+      reason: 'disabled',
+    };
+  } else if (String(safeEnv.CREW_GRAPH_NAVIGATION_ENABLED || '').trim() === '1') {
+    graphNavigation = {
+      mode: cfg.graphNavigation,
+      active: true,
+      disabled: false,
+      hasSt: Boolean(stBin),
+      hasRustyGraphify: Boolean(rgfBin),
+      hasLocalGraph,
+      hasSlopServer,
+      promptPath: sanitizeRegularPromptFile(cfg.graphNavigationPromptPath),
+      reason: 'crew-enabled',
+    };
+  } else {
+    const active = (Boolean(stBin) || Boolean(rgfBin)) && (hasLocalGraph || hasSlopServer);
+    graphNavigation = {
+      mode: cfg.graphNavigation,
+      active,
+      disabled: false,
+      hasSt: Boolean(stBin),
+      hasRustyGraphify: Boolean(rgfBin),
+      hasLocalGraph,
+      hasSlopServer,
+      promptPath: active ? sanitizeRegularPromptFile(cfg.graphNavigationPromptPath) : null,
+      reason: active ? 'verified-repo-graph' : 'unconfigured',
+    };
+  }
+
+  return { sloptimize, graphNavigation };
+}
+
+function formatToolingContext(cwd = process.cwd(), env = process.env) {
+  const runtime = resolveToolingRuntime(cwd, env);
+  const clauses = [];
+
+  if (runtime.sloptimize.disabled) {
+    clauses.push('SlopTimize disabled (ordinary cmds; zero `st` prefixing)');
+  } else if (runtime.sloptimize.active) {
+    clauses.push('SlopTimize active (`st` ok — prefix cmds with `st`; lazy-load `$CREW_SLOPTIMIZE_PROMPT` / `prompts/sloptimize.md`)');
+  }
+
+  if (runtime.graphNavigation.disabled) {
+    clauses.push('Graph Nav disabled (ordinary reads/rg)');
+  } else if (runtime.graphNavigation.active) {
+    clauses.push('Graph Nav active (lazy-load `$CREW_GRAPH_NAVIGATION_PROMPT` / `prompts/graph-navigation.md`)');
+  }
+
+  return clauses.length ? `Tooling: ${clauses.join('; ')}.` : '';
 }
 
 function writeAtomic(filePath, content, options = {}) {
@@ -212,8 +443,10 @@ module.exports = {
   DEFAULT_LEVEL,
   PERSONAS,
   DEFAULT_PERSONA,
+  VALID_TOOLING_MODES,
   normalizeLevel,
   normalizePersona,
+  normalizeToolingMode,
   personaLabel,
   defaultLevel,
   defaultPersona,
@@ -225,6 +458,11 @@ module.exports = {
   crewConfigDir,
   claudeDir,
   telemetryDir,
+  rainmakerConfigPath,
+  findExecutableOnPath,
+  readToolingConfig,
+  resolveToolingRuntime,
+  formatToolingContext,
   writeAtomic,
   recordGuardBlock,
   readGuardStats,

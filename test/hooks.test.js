@@ -75,7 +75,7 @@ function run(hook, input, env = {}) {
 }
 
 function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'rm-test-'));
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rm-test-')));
 }
 
 test('computeValueScore math and Safe-gate P0 Infinity override', () => {
