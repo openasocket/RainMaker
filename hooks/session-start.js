@@ -6,7 +6,7 @@ const _act = require('./activation');
 //   - Non-leader peers defer (0 bytes) and hydrate on demand via UserPromptSubmit when relevant.
 // In Singleton mode (or CREW_SOLO_PERSONA=rainmaker), loads immediately.
 
-const { readInput, readLevel, writeLevel, defaultPersona, stateDir, emitContext, rules, defaultLevel } = require('./lib');
+const { readInput, readLevel, writeLevel, defaultPersona, stateDir, emitContext, rules, defaultLevel, formatToolingContext } = require('./lib');
 const {
   detectCrewEnsemble,
   formatEnsembleRules,
@@ -38,6 +38,11 @@ function buildFullRainmakerContext(input = {}, env = process.env, ensembleInfoOv
     const query = cfg ? `${cfg.activeOutcome || ''} ${cfg.northStar || ''}`.trim() : '';
     const memDigest = buildMemoryInjection({ env: safeEnv, maxTokens: 600, limit: 8, query });
     if (memDigest) text += '\n\n' + memDigest;
+  } catch { /* best-effort */ }
+
+  try {
+    const toolingCtx = formatToolingContext(cwd, safeEnv);
+    if (toolingCtx) text += '\n\n' + toolingCtx;
   } catch { /* best-effort */ }
 
   return text;

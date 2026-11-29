@@ -25,6 +25,8 @@ Cross-reference local, offline sources (never make external network calls and ne
 3. **Cross-Session Telemetry & Local Routing Setup:**
    - `~/.config/neckbeard/telemetry/sessions.jsonl` or `~/.config/rainmaker/telemetry/sessions.jsonl`: aggregate workspace session count, frontier API cost (`$`), prompt-cache savings (`$`), `$0` local control-plane tokens, estimated frontier harness tokens saved, and Agent Compute Hours vs. Wall-Clock Hours.
    - `$CREW_CONFIG_DIR/studio-setup.json` (read-only when present): inspect active `routing.controlPlane`, `routing.workerPreset`, `routing.crossFamilyReview`, and `routing.taskTiers` to audit cost-shaped tiering without exposing host paths or secrets.
+4. **SlopTimize & Graph-Navigation Telemetry (Optional, Env-Gated):**
+   - Only when `ST_DISABLED!=1`, `CREW_SLOPTIMIZE_MODE!=disabled`, and `command -v st` is verified on `PATH`, inspect `st gain` for token savings (and `st gain --graph-tools` when repo graph tooling `rustygraphify-out/graph.json` or `st graph stats` is also active), keeping benchmark-backed measurements strictly separate from estimates; skip cleanly when unconfigured or disabled.
 
 ## 2. The `Measured` Delivery Gate & `INV-LLM-07` Zero-Churn (`0 VV`) Enforcement
 

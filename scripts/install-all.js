@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 'use strict';
+
+const { migrateCodexConfig } = require('./codex-config');
 // Cross-platform (Windows, macOS, Linux) auto-discovery installer & updater for RainMaker (Value Val).
 // Finds all installed local AI coding agent harnesses compatible with RainMaker (Claude Code,
 // Codex, GitHub Copilot CLI, Grok CLI, Antigravity CLI, Gemini CLI, Pi, Oh My Pi, OpenCode,
@@ -49,6 +51,9 @@ const SHIM_META_RE = /[;&|`$<>^!%*?{}\r\n\0]/;
 const MAX_SHIM_BYTES = 32768;
 const MAX_PERSONA_MANIFEST_BYTES = 32768;
 const MAX_PRESENCE_LINE_BYTES = 4095;
+const VALID_TOOLING_MODES = new Set(['auto', 'enabled', 'disabled']);
+const MAX_CONFIG_BYTES = 32768;
+const MAX_REGISTRY_BYTES = 524288;
 
 function readCurrentVersion() {
   try {
@@ -66,6 +71,205 @@ function resolveCrewConfigDir(env = process.env) {
   const safeEnv = env || process.env;
   if (safeEnv.CREW_CONFIG_DIR) return path.resolve(safeEnv.CREW_CONFIG_DIR);
   return path.join(getHomeDir(safeEnv), '.config', 'crew');
+}
+
+function normalizeToolingMode(raw, flagName = 'tooling mode', { allowEmpty = true } = {}) {
+  if (raw === undefined || raw === null) return 'auto';
+  const normalized = String(raw).trim().toLowerCase();
+  if (!normalized) {
+    if (allowEmpty) return 'auto';
+    throw new Error(`Invalid ${flagName}: expected auto, enabled, or disabled`);
+  }
+  if (normalized === 'true' || normalized === 'on' || normalized === '1' || normalized === 'yes') {
+    return 'enabled';
+  }
+  if (normalized === 'false' || normalized === 'off' || normalized === '0' || normalized === 'no') {
+    return 'disabled';
+  }
+  if (!VALID_TOOLING_MODES.has(normalized)) {
+    throw new Error(`Invalid ${flagName}: expected auto, enabled, or disabled`);
+  }
+  return normalized;
+}
+
+function resolveConfigBase(env = process.env) {
+  const safeEnv = env || process.env;
+  if (safeEnv.XDG_CONFIG_HOME) return path.resolve(safeEnv.XDG_CONFIG_HOME);
+  return path.join(getHomeDir(safeEnv), '.config');
+}
+
+function rainmakerConfigPath(env = process.env) {
+  return path.join(resolveConfigBase(env), 'rainmaker', 'config.json');
+}
+
+function readRegularJsonSafe(filePath, maxBytes = MAX_CONFIG_BYTES) {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > maxBytes) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizePromptPath(rawPath) {
+  if (typeof rawPath !== 'string') return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
+  try {
+    const resolved = path.resolve(trimmed);
+    const st = fs.lstatSync(resolved);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    return resolved;
+  } catch {
+    return null;
+  }
+}
+
+function readCrewRegistryTooling(env = process.env) {
+  const reg = readRegularJsonSafe(path.join(resolveCrewConfigDir(env), 'registry.json'), MAX_REGISTRY_BYTES);
+  const exec = reg && reg.executiveModel && typeof reg.executiveModel === 'object' ? reg.executiveModel : null;
+  const integration = exec && exec.toolingIntegration && typeof exec.toolingIntegration === 'object'
+    ? exec.toolingIntegration
+    : null;
+  return {
+    sloptimize: integration ? integration.sloptimize : undefined,
+    graphNavigation: integration ? integration.graphNavigation : undefined,
+    sloptimizePromptPath: (integration && integration.sloptimizePromptPath) || (exec && exec.sloptimizePromptPath) || null,
+    graphNavigationPromptPath: (integration && integration.graphNavigationPromptPath) || (exec && exec.graphNavigationPromptPath) || null,
+  };
+}
+
+function readPersistedToolingConfig(env = process.env) {
+  const cfg = readRegularJsonSafe(rainmakerConfigPath(env), MAX_CONFIG_BYTES);
+  const tooling = cfg && cfg.tooling && typeof cfg.tooling === 'object' ? cfg.tooling : null;
+  return {
+    sloptimize: tooling ? tooling.sloptimize : undefined,
+    graphNavigation: tooling ? tooling.graphNavigation : undefined,
+    sloptimizePromptPath: tooling ? tooling.sloptimizePromptPath : null,
+    graphNavigationPromptPath: tooling ? tooling.graphNavigationPromptPath : null,
+  };
+}
+
+function pickValidToolingMode(raw) {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toLowerCase();
+  return VALID_TOOLING_MODES.has(normalized) ? normalized : null;
+}
+
+function resolveToolingOptions(options = {}) {
+  const env = options.env || process.env;
+  const persisted = readPersistedToolingConfig(env);
+  const crewReg = readCrewRegistryTooling(env);
+
+  let sloptimize = 'auto';
+  if (options.sloptimizeMode !== undefined) {
+    sloptimize = normalizeToolingMode(options.sloptimizeMode, '--sloptimize', { allowEmpty: false });
+  } else if (typeof env.CREW_SLOPTIMIZE_MODE === 'string' && env.CREW_SLOPTIMIZE_MODE.trim()) {
+    sloptimize = normalizeToolingMode(env.CREW_SLOPTIMIZE_MODE, 'CREW_SLOPTIMIZE_MODE');
+  } else if (String(env.ST_DISABLED || '').trim() === '1') {
+    sloptimize = 'disabled';
+  } else {
+    sloptimize = pickValidToolingMode(persisted.sloptimize) || pickValidToolingMode(crewReg.sloptimize) || 'auto';
+  }
+
+  let graphNavigation = 'auto';
+  if (options.graphNavigationMode !== undefined) {
+    graphNavigation = normalizeToolingMode(options.graphNavigationMode, '--graph-nav', { allowEmpty: false });
+  } else if (typeof env.CREW_GRAPH_NAVIGATION_MODE === 'string' && env.CREW_GRAPH_NAVIGATION_MODE.trim()) {
+    graphNavigation = normalizeToolingMode(env.CREW_GRAPH_NAVIGATION_MODE, 'CREW_GRAPH_NAVIGATION_MODE');
+  } else {
+    graphNavigation = pickValidToolingMode(persisted.graphNavigation) || pickValidToolingMode(crewReg.graphNavigation) || 'auto';
+  }
+
+  const sloptimizePromptPath = [env.CREW_SLOPTIMIZE_PROMPT, persisted.sloptimizePromptPath, crewReg.sloptimizePromptPath]
+    .map(sanitizePromptPath)
+    .find(Boolean) || null;
+  const graphNavigationPromptPath = [env.CREW_GRAPH_NAVIGATION_PROMPT, persisted.graphNavigationPromptPath, crewReg.graphNavigationPromptPath]
+    .map(sanitizePromptPath)
+    .find(Boolean) || null;
+
+  return {
+    sloptimize,
+    graphNavigation,
+    sloptimizePromptPath,
+    graphNavigationPromptPath,
+  };
+}
+
+function persistToolingConfig(options = {}) {
+  const env = options.env || process.env;
+  const dryRun = Boolean(options.dryRun);
+  const resolved = resolveToolingOptions({ ...options, env });
+  const configPath = rainmakerConfigPath(env);
+
+  if (dryRun) {
+    return {
+      ...resolved,
+      configPath,
+      persisted: false,
+      dryRun: true,
+      action: `would persist sloptimize=${resolved.sloptimize}, graph-nav=${resolved.graphNavigation} -> ${configPath}`,
+    };
+  }
+
+  let existing = {};
+  if (fs.existsSync(configPath)) {
+    const st = fs.lstatSync(configPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`Refusing to write non-regular RainMaker config file: ${configPath}`);
+    }
+    const parsed = readRegularJsonSafe(configPath, MAX_CONFIG_BYTES);
+    if (parsed) existing = parsed;
+  }
+
+  existing.tooling = {
+    sloptimize: resolved.sloptimize,
+    graphNavigation: resolved.graphNavigation,
+    sloptimizePromptPath: resolved.sloptimizePromptPath,
+    graphNavigationPromptPath: resolved.graphNavigationPromptPath,
+  };
+  writeFileAtomic(configPath, JSON.stringify(existing, null, 2) + '\n', { mode: 0o600, dirMode: 0o700 });
+
+  return {
+    ...resolved,
+    configPath,
+    persisted: true,
+    dryRun: false,
+    action: `persisted sloptimize=${resolved.sloptimize}, graph-nav=${resolved.graphNavigation} -> ${configPath}`,
+  };
+}
+
+function parseCliArgs(argv = []) {
+  const opts = {
+    dryRun: false,
+    noPull: false,
+    json: false,
+    help: false,
+    sloptimizeMode: undefined,
+    graphNavigationMode: undefined,
+  };
+
+  for (const arg of argv) {
+    if (arg === '--dry-run') opts.dryRun = true;
+    else if (arg === '--no-pull') opts.noPull = true;
+    else if (arg === '--json') opts.json = true;
+    else if (arg === '--help' || arg === '-h') opts.help = true;
+    else if (arg === '--sloptimize') opts.sloptimizeMode = 'enabled';
+    else if (arg === '--no-sloptimize') opts.sloptimizeMode = 'disabled';
+    else if (arg.startsWith('--sloptimize=')) {
+      opts.sloptimizeMode = normalizeToolingMode(arg.slice('--sloptimize='.length), '--sloptimize', { allowEmpty: false });
+    } else if (arg === '--graph-nav') opts.graphNavigationMode = 'enabled';
+    else if (arg === '--no-graph-nav') opts.graphNavigationMode = 'disabled';
+    else if (arg.startsWith('--graph-nav=')) {
+      opts.graphNavigationMode = normalizeToolingMode(arg.slice('--graph-nav='.length), '--graph-nav', { allowEmpty: false });
+    } else {
+      throw new Error(`Unknown installer option: ${String(arg).slice(0, 80)}`);
+    }
+  }
+  return opts;
 }
 
 function writeFileAtomic(filePath, content, options = {}) {
@@ -554,7 +758,8 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
 }
 
 function syncCodex(binPath, home, version, opts) {
-  const codexRoot = path.join(home, '.codex');
+  migrateCodexConfig({ home, env: opts.env, binary: binPath, dryRun: opts.dryRun });
+  const codexRoot = opts.env.CODEX_HOME || path.join(home, '.codex');
   const hasDir = fs.existsSync(codexRoot);
   if (!binPath && !hasDir) return { harness: 'OpenAI Codex', detected: false, action: 'skipped (not installed)' };
   if (opts.dryRun) {
@@ -774,6 +979,12 @@ function syncAllHarnesses(options = {}) {
     syncCursorHarness({ rootDir: ROOT, pluginId: 'rainmaker', version, env, home, dryRun, syncItems: SYNC_ITEMS }),
   ];
 
+  const tooling = persistToolingConfig({
+    env,
+    dryRun,
+    sloptimizeMode: options.sloptimizeMode,
+    graphNavigationMode: options.graphNavigationMode,
+  });
   const registry = registerPersonaPresence({ env, dryRun, rootDir: ROOT });
 
   return {
@@ -783,6 +994,7 @@ function syncAllHarnesses(options = {}) {
     noPull,
     repoPull,
     results,
+    tooling,
     registry,
   };
 }
@@ -810,6 +1022,9 @@ function formatSyncReport(report) {
       : (report.repoPull.pulled ? `ok (${report.repoPull.message})` : `failed (${report.repoPull.message})`);
     lines.push(`  Local git pull    : ${pullSummary}`);
   }
+  if (report.tooling) {
+    lines.push(`  Tooling policy    : ${report.tooling.action}`);
+  }
   if (report.registry) {
     lines.push(`  Presence registry : ${report.registry.action}`);
   }
@@ -817,13 +1032,38 @@ function formatSyncReport(report) {
 }
 
 if (require.main === module) {
-  const args = process.argv.slice(2);
-  const dryRun = args.includes('--dry-run');
-  const noPull = args.includes('--no-pull');
-  const asJson = args.includes('--json');
+  let opts;
+  try {
+    opts = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    process.stderr.write(`${err.message}\n`);
+    process.exit(1);
+  }
 
-  const report = syncAllHarnesses({ dryRun, noPull });
-  if (asJson) {
+  if (opts.help) {
+    process.stdout.write(
+      [
+        'Usage: node scripts/install-all.js [options]',
+        '  --dry-run                         Plan actions without writing files',
+        '  --no-pull                         Skip git pull before syncing',
+        '  --json                            Emit machine-readable JSON report',
+        '  --sloptimize[=auto|enabled|disabled]  Configure SlopTimize (st) policy (default: auto)',
+        '  --no-sloptimize                   Disable SlopTimize (st) integration',
+        '  --graph-nav[=auto|enabled|disabled]   Configure RustyGraphify policy (default: auto)',
+        '  --no-graph-nav                    Disable RustyGraphify integration',
+        '  -h, --help                        Show this help message',
+      ].join('\n') + '\n'
+    );
+    process.exit(0);
+  }
+
+  const report = syncAllHarnesses({
+    dryRun: opts.dryRun,
+    noPull: opts.noPull,
+    sloptimizeMode: opts.sloptimizeMode,
+    graphNavigationMode: opts.graphNavigationMode,
+  });
+  if (opts.json) {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } else {
     process.stdout.write(formatSyncReport(report) + '\n');
@@ -835,6 +1075,12 @@ module.exports = {
   mergeCursorHooksJson,
   SYNC_ITEMS,
   GROK_PLUGIN_ID_RE,
+  VALID_TOOLING_MODES,
+  normalizeToolingMode,
+  rainmakerConfigPath,
+  resolveToolingOptions,
+  persistToolingConfig,
+  parseCliArgs,
   findBinaryOnPath,
   resolveSafeWindowsShim,
   runCliSafe,
