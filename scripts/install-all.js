@@ -12,6 +12,13 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { syncCursorHarness, mergeCursorHooksJson } = require('./cursor-sync');
+const {
+  normalizeAntigravityMode,
+  resolveAntigravityMode,
+  assertAntigravityPluginPathsSafe,
+  applyAntigravityPluginMode,
+  syncAntigravityGlobalRule,
+} = require('./antigravity-mode');
 
 const ROOT = path.resolve(__dirname, '..');
 const REPO_SLUG = 'openasocket/RainMaker';
@@ -250,6 +257,7 @@ function parseCliArgs(argv = []) {
     help: false,
     sloptimizeMode: undefined,
     graphNavigationMode: undefined,
+    antigravityMode: undefined,
   };
 
   for (const arg of argv) {
@@ -265,6 +273,12 @@ function parseCliArgs(argv = []) {
     else if (arg === '--no-graph-nav') opts.graphNavigationMode = 'disabled';
     else if (arg.startsWith('--graph-nav=')) {
       opts.graphNavigationMode = normalizeToolingMode(arg.slice('--graph-nav='.length), '--graph-nav', { allowEmpty: false });
+    } else if (arg === '--antigravity-skills') opts.antigravityMode = 'skills';
+    else if (arg === '--antigravity-agents') opts.antigravityMode = 'agents';
+    else if (arg === '--antigravity-mode') {
+      normalizeAntigravityMode('', '--antigravity-mode', { requireValue: true });
+    } else if (arg.startsWith('--antigravity-mode=')) {
+      opts.antigravityMode = normalizeAntigravityMode(arg.slice('--antigravity-mode='.length), '--antigravity-mode', { requireValue: true });
     } else {
       throw new Error(`Unknown installer option: ${String(arg).slice(0, 80)}`);
     }
@@ -872,18 +886,35 @@ function syncGrok(binPath, home, version, commitSha, opts) {
 function syncAntigravity(binPath, home, version, opts) {
   const agyPluginDir = path.join(home, '.gemini', 'config', 'plugins', 'rainmaker');
   const hasDir = fs.existsSync(path.join(home, '.gemini', 'config', 'plugins'));
+  const antigravityMode = resolveAntigravityMode(opts, opts && opts.env);
   if (!binPath && !hasDir) return { harness: 'Antigravity CLI', detected: false, action: 'skipped (not installed)' };
   if (opts.dryRun) {
-    return { harness: 'Antigravity CLI', detected: true, binary: binPath || agyPluginDir, action: `would update to v${version}` };
+    return {
+      harness: 'Antigravity CLI',
+      detected: true,
+      binary: binPath || agyPluginDir,
+      action: `would update to v${version} (mode=${antigravityMode})`,
+    };
   }
 
   if (binPath) {
     runCliSafe(binPath, ['plugin', 'install', REPO_URL], opts.env);
   }
-  if (hasDir || fs.existsSync(agyPluginDir)) {
+  const shouldSyncPlugin = hasDir || fs.existsSync(agyPluginDir);
+  if (shouldSyncPlugin) {
+    assertAntigravityPluginPathsSafe(agyPluginDir);
     copyTreeFiltered(ROOT, agyPluginDir);
+    applyAntigravityPluginMode(agyPluginDir, antigravityMode);
+    syncAntigravityGlobalRule(home, antigravityMode);
   }
-  return { harness: 'Antigravity CLI', detected: true, binary: binPath || agyPluginDir, action: `synced ~/.gemini/config/plugins/rainmaker -> v${version}` };
+  return {
+    harness: 'Antigravity CLI',
+    detected: true,
+    binary: binPath || agyPluginDir,
+    action: shouldSyncPlugin
+      ? `synced ~/.gemini/config/plugins/rainmaker -> v${version} (mode=${antigravityMode})`
+      : `CLI updated -> v${version} (mode=${antigravityMode})`,
+  };
 }
 
 function syncGeminiCli(binPath, home, version, opts) {
@@ -967,7 +998,8 @@ function syncAllHarnesses(options = {}) {
     kilo: findBinaryOnPath('kilo', env),
   };
 
-  const opts = { env, dryRun, noPull };
+  const antigravityMode = resolveAntigravityMode(options, env);
+  const opts = { env, dryRun, noPull, antigravityMode };
   const results = [
     syncClaudeCode(bins.claude, home, version, commitSha, opts),
     syncCodex(bins.codex, home, version, opts),
@@ -992,6 +1024,7 @@ function syncAllHarnesses(options = {}) {
     platform: `${process.platform} (${os.arch()})`,
     dryRun,
     noPull,
+    antigravityMode,
     repoPull,
     results,
     tooling,
@@ -1022,6 +1055,9 @@ function formatSyncReport(report) {
       : (report.repoPull.pulled ? `ok (${report.repoPull.message})` : `failed (${report.repoPull.message})`);
     lines.push(`  Local git pull    : ${pullSummary}`);
   }
+  if (report.antigravityMode) {
+    lines.push(`  Antigravity mode  : ${report.antigravityMode}`);
+  }
   if (report.tooling) {
     lines.push(`  Tooling policy    : ${report.tooling.action}`);
   }
@@ -1051,6 +1087,9 @@ if (require.main === module) {
         '  --no-sloptimize                   Disable SlopTimize (st) integration',
         '  --graph-nav[=auto|enabled|disabled]   Configure RustyGraphify policy (default: auto)',
         '  --no-graph-nav                    Disable RustyGraphify integration',
+        '  --antigravity-mode=<skills|agents>    Set Antigravity mode (default: skills)',
+        '  --antigravity-skills              Shortcut for --antigravity-mode=skills (1x quota)',
+        '  --antigravity-agents              Shortcut for --antigravity-mode=agents (4x custom agents)',
         '  -h, --help                        Show this help message',
       ].join('\n') + '\n'
     );
@@ -1062,6 +1101,7 @@ if (require.main === module) {
     noPull: opts.noPull,
     sloptimizeMode: opts.sloptimizeMode,
     graphNavigationMode: opts.graphNavigationMode,
+    antigravityMode: opts.antigravityMode,
   });
   if (opts.json) {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
@@ -1092,4 +1132,8 @@ module.exports = {
   mergeGrokEnabledPluginsToml,
   syncAllHarnesses,
   formatSyncReport,
+  normalizeAntigravityMode,
+  resolveAntigravityMode,
+  applyAntigravityPluginMode,
+  syncAntigravityGlobalRule,
 };
