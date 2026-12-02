@@ -1,11 +1,6 @@
 ---
 name: rainmaker-memory
-description: >
-  Inspect, pin, edit, forget, and reset RainMaker (Value Val) cross-session
-  Unified $CREW_CONFIG_DIR 3-Tier Memory, regulated compliance enclaves
-  (CMMC/FinSec/HIPAA), passive GRPO outcome signals, and anti-memory-poisoning
-  rails. Use for /rainmaker-memory, /rainmaker memory, "inspect memory",
-  "pin preference", or "forget dead-end".
+description: "Inspect, pin, edit, forget, or reset RainMaker 3-tier $CREW_CONFIG_DIR memory, compliance enclaves, and passive GRPO signals."
 argument-hint: "[inspect|pin <id>|edit <id> <text>|forget <id>|reset]"
 disable-model-invocation: true
 ---

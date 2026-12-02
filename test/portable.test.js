@@ -27,14 +27,20 @@ test('hook file split and host adapter manifests', () => {
   const claudePlugin = readJson('.claude-plugin/plugin.json');
   const codexPlugin = readJson('.codex-plugin/plugin.json');
   assert.ok(Array.isArray(claudePlugin.hooks) && claudePlugin.hooks.some((h) => h.includes('hooks/claude-hooks.json')));
-  assert.ok(typeof codexPlugin.hooks === 'string' && codexPlugin.hooks.includes('hooks/claude-hooks.json'));
+  assert.strictEqual('hooks' in codexPlugin, false, '.codex-plugin/plugin.json must not have dead hooks key');
 
-  for (const manifest of ['plugin.json', 'skills/plugin.json', '.github/plugin/plugin.json']) {
+  assert.strictEqual(fs.existsSync(p('skills/plugin.json')), false, 'stray skills/plugin.json must be deleted');
+  for (const manifest of ['plugin.json', '.github/plugin/plugin.json']) {
     assert.strictEqual('hooks' in readJson(manifest), false, `${manifest} must not have a hooks key`);
   }
 
+  const rootPlugin = readJson('plugin.json');
+  assert.strictEqual(rootPlugin.version, readJson('package.json').version);
+  assert.strictEqual(rootPlugin.skills, './skills');
+  assert.strictEqual(rootPlugin.agents, './agents');
+
   const grokMarketplace = readJson('.grok-plugin/marketplace.json');
-  assert.strictEqual(grokMarketplace.plugins[0].source, './skills');
+  assert.strictEqual(grokMarketplace.plugins[0].source, './');
 
   const geminiExt = readJson('gemini-extension.json');
   assert.strictEqual(geminiExt.contextFileName, 'AGENTS.md');
@@ -61,13 +67,18 @@ test('target repository layout matches SPEC.md', () => {
     '.opencode/plugins/rainmaker.mjs',
     'pi-extension/index.js',
     'agents/rainmaker.md',
-    'skills/plugin.json',
     'skills/rainmaker/SKILL.md',
+    'skills/rainmaker/agents/openai.yaml',
     'skills/rainmaker-market/SKILL.md',
+    'skills/rainmaker-market/agents/openai.yaml',
     'skills/rainmaker-triage/SKILL.md',
+    'skills/rainmaker-triage/agents/openai.yaml',
     'skills/rainmaker-spec/SKILL.md',
+    'skills/rainmaker-spec/agents/openai.yaml',
     'skills/rainmaker-roi/SKILL.md',
+    'skills/rainmaker-roi/agents/openai.yaml',
     'skills/rainmaker-memory/SKILL.md',
+    'skills/rainmaker-memory/agents/openai.yaml',
     'hooks/claude-hooks.json',
     'hooks/ensemble.js',
     'hooks/lib.js',
@@ -175,7 +186,6 @@ test('shared description pitch across manifests, README, and zero local paths', 
   assert.strictEqual(readJson('.codex-plugin/plugin.json').description, PITCH);
   assert.strictEqual(readJson('.github/plugin/plugin.json').description, PITCH);
   assert.strictEqual(readJson('plugin.json').description, PITCH);
-  assert.strictEqual(readJson('skills/plugin.json').description, PITCH);
   assert.strictEqual(readJson('gemini-extension.json').description, PITCH);
   assert.strictEqual(readJson('.grok-plugin/marketplace.json').plugins[0].description, PITCH);
 
@@ -216,7 +226,6 @@ test('shared description pitch across manifests, README, and zero local paths', 
     '.rainmaker.json',
     'package.json',
     'plugin.json',
-    'skills/plugin.json',
     'gemini-extension.json',
     '.claude-plugin/plugin.json',
     '.claude-plugin/marketplace.json',

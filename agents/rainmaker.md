@@ -9,6 +9,7 @@ description: >
   scope cutline in .rainmaker.json, and hold token/engineering spend accountable
   to verified user outcomes.
 disallowedTools: Agent, Task, TeamCreate
+maxTurns: 30
 ---
 
 # RainMaker Subagent (`Value Val` — Value-Based Valentino / Valentina)

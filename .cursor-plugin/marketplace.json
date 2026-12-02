@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "The smallest scope that delivers measurable user and business value, cuts 80% of speculative ceremony, and holds engineering spend accountable to verified outcomes.",
-    "version": "0.1.6"
+    "version": "0.1.7"
   },
   "plugins": [
     {

@@ -1,12 +1,6 @@
 ---
 name: rainmaker-market
-description: >
-  Branch 1 of RainMaker (Value Val): Market, user pain, competitive gap, and
-  positioning analysis. Validates who the target user is, what acute problem
-  exists, how competitors fail or overcomplicate it, and where the highest
-  Value-to-Complexity wedge lives before engineering writes code. Use for
-  /rainmaker-market, "market analysis", "competitive teardown", "who is this for",
-  or "why should we build this".
+description: "Value Val market analysis: validate user pain, tear down competitors, and find the highest ValueScore wedge before coding."
 argument-hint: "[feature, product, or market segment]"
 disable-model-invocation: true
 ---
