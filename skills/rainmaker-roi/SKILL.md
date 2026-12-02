@@ -1,12 +1,6 @@
 ---
 name: rainmaker-roi
-description: >
-  Branch 3 of RainMaker (Value Val): Quantifies token/dollar API spend,
-  prompt-cache savings, and Agent Compute Hours vs. Wall-Clock Hours against
-  verified outcomes in .rainmaker.json using .ai-audit/ VIBES provenance and
-  local telemetry. Audits whether backlog items meet the Measured gate to be
-  marked delivered. Use for /rainmaker-roi, "token ROI", "value delivered vs
-  spend", or "audit backlog delivery".
+description: "Audit token/dollar spend, agent hours, and .ai-audit/ VIBES provenance against verified .rainmaker.json outcomes (Measured gate)."
 argument-hint: "[summary|verify <task-id>|budget <usd>]"
 disable-model-invocation: true
 ---

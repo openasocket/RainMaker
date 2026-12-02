@@ -1,11 +1,6 @@
 ---
 name: rainmaker-spec
-description: >
-  Emits canonical [RAINMAKER-TASK] wire specifications from .rainmaker.json for
-  PropellerHead (Decomp Danny/Dani), NeckBeard (Ashy Larry/Lari), Hipster (Slick
-  Sammy), and EdgeLord (Ruckus Ron/Ronica). Enforces the Focused, High-Impact,
-  and Measured gates before decomposition or coding starts. Use for
-  /rainmaker-spec, "write task spec", "assign to crew", or "scope this feature".
+description: "Emit canonical [RAINMAKER-TASK] specs from .rainmaker.json with cutlines, acceptance proofs, and INV-LLM-07 churn caps."
 argument-hint: "[task-id or feature request]"
 disable-model-invocation: true
 ---

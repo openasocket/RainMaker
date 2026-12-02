@@ -1,11 +1,6 @@
 ---
 name: rainmaker-triage
-description: >
-  Branch 2 of RainMaker (Value Val): Drains .rainmaker-inbox.jsonl proposals
-  submitted by NeckBeard, PropellerHead, Hipster, EdgeLord, or child subagents;
-  promotes Safe-gate breaches to P0-MUST-FIX; scores non-P0 items by ValueScore;
-  and updates .rainmaker.json approvedBacklog and cutline. Use for
-  /rainmaker-triage, "triage inbox", "prioritize backlog", or "drain crew inbox".
+description: "Drain .rainmaker-inbox.jsonl proposals, promote Safe-gate breaches to P0-MUST-FIX, score by ValueScore, and update .rainmaker.json."
 argument-hint: "[all|promote|defer|cut]"
 disable-model-invocation: true
 ---

@@ -1,12 +1,6 @@
 ---
 name: rainmaker
-description: >
-  The smallest scope that delivers measurable user and business value, cuts 80%
-  of speculative ceremony, and holds engineering spend accountable to verified
-  outcomes. Use on any product scoping, backlog prioritization, feature request,
-  architecture proposal, or coding task, or when the user says "rainmaker",
-  "value val", "valentino", "valentina", "cut scope", "is this worth building",
-  "what is the ROI", or "prioritize". Levels: lite, full (default), paranoid, off.
+description: "Value Val (/rainmaker): cut 80% speculative scope, prioritize by ROI, lock .rainmaker.json cutlines, and enforce verified outcomes."
 argument-hint: "[lite|full|paranoid|off|persona valentino|valentina|outcome <text>|cutline <text>|triage|roi|crew|share on|off]"
 disable-model-invocation: true
 ---
