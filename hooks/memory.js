@@ -3,6 +3,7 @@
 // Zero external dependencies, no network calls, strict compliance compartment walls,
 // anti-memory-poisoning enforcement, passive GRPO scoring, and Deviation-Driven top-K injection.
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { crewConfigDir, writeAtomic } = require('./lib');
@@ -315,7 +316,7 @@ function resolveBucketFile(bucket, compartment, options = {}) {
 }
 
 function generateId(prefix = 'rm') {
-  const rand = Math.random().toString(36).slice(2, 8);
+  const rand = crypto.randomBytes(4).toString('hex');
   return `${prefix}-${Date.now().toString(36)}-${rand}`;
 }
 
@@ -619,7 +620,8 @@ function readMemoryBucket(bucket, options = {}) {
     const filePath = resolveBucketFile('canon-truth', compartment, options);
     if (!fs.existsSync(filePath)) return null;
     try {
-      return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
     } catch {
       return null;
     }

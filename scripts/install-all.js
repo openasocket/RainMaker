@@ -11,6 +11,17 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const {
+  assertNotSymlinkIfExists,
+  assertNoAncestorSymlinks,
+  assertNoSymlinksInTree,
+  copyTreeNoFollow,
+  readRegularFileBounded,
+  readPlainJsonObjectBounded,
+  writeAtomicNoFollow,
+  appendLineNoFollow,
+  isPlainObject,
+} = require('../lib/fs-safe');
 const { syncCursorHarness, mergeCursorHooksJson } = require('./cursor-sync');
 const {
   normalizeAntigravityMode,
@@ -46,6 +57,7 @@ const SYNC_ITEMS = [
   'agents',
   'skills',
   'hooks',
+  'lib',
   'templates',
   'assets',
   'favicon.ico',
@@ -54,19 +66,44 @@ const SYNC_ITEMS = [
 const PERSONA_ID_RE = /^[a-z][a-z0-9-]{1,47}$/;
 const GROK_PLUGIN_ID_RE = /^[a-z0-9-]+$/;
 const SAFE_VERSION_RE = /^[A-Za-z0-9._+-]+$/;
-const SHIM_META_RE = /[;&|`$<>^!%*?{}\r\n\0]/;
+const SHIM_META_RE = /[;&|`$<>^!%*?{}"'()\r\n\0]/;
+const SAFE_PATHEXT = new Set(['.exe', '.cmd', '.bat', '.com']);
 const MAX_SHIM_BYTES = 32768;
 const MAX_PERSONA_MANIFEST_BYTES = 32768;
 const MAX_PRESENCE_LINE_BYTES = 4095;
 const VALID_TOOLING_MODES = new Set(['auto', 'enabled', 'disabled']);
+const VALID_HARNESSES = [
+  'claude',
+  'codex',
+  'copilot',
+  'grok',
+  'antigravity',
+  'gemini',
+  'pi',
+  'opencode',
+  'cursor',
+];
+const VALID_HARNESS_SET = new Set(VALID_HARNESSES);
+const HARNESS_LABELS = {
+  claude: 'Claude Code',
+  codex: 'OpenAI Codex',
+  copilot: 'GitHub Copilot CLI',
+  grok: 'Grok CLI',
+  antigravity: 'Antigravity CLI',
+  gemini: 'Gemini CLI',
+  pi: 'Pi / Oh My Pi',
+  opencode: 'OpenCode / Kilo',
+  cursor: 'Cursor',
+};
 const MAX_CONFIG_BYTES = 32768;
 const MAX_REGISTRY_BYTES = 524288;
 
 function readCurrentVersion() {
   try {
-    return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version || '0.1.1';
+    const pkg = readPlainJsonObjectBounded(path.join(ROOT, 'package.json'), 65536, 'package.json');
+    return (typeof pkg.version === 'string' && pkg.version) || '0.1.8';
   } catch {
-    return '0.1.1';
+    return '0.1.8';
   }
 }
 
@@ -111,11 +148,7 @@ function rainmakerConfigPath(env = process.env) {
 
 function readRegularJsonSafe(filePath, maxBytes = MAX_CONFIG_BYTES) {
   try {
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > maxBytes) return null;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return parsed;
+    return readPlainJsonObjectBounded(filePath, maxBytes, 'config JSON');
   } catch {
     return null;
   }
@@ -223,9 +256,9 @@ function persistToolingConfig(options = {}) {
   }
 
   let existing = {};
-  if (fs.existsSync(configPath)) {
-    const st = fs.lstatSync(configPath);
-    if (st.isSymbolicLink() || !st.isFile()) {
+  const existingStat = assertNotSymlinkIfExists(configPath, 'RainMaker config');
+  if (existingStat) {
+    if (!existingStat.isFile()) {
       throw new Error(`Refusing to write non-regular RainMaker config file: ${configPath}`);
     }
     const parsed = readRegularJsonSafe(configPath, MAX_CONFIG_BYTES);
@@ -238,7 +271,11 @@ function persistToolingConfig(options = {}) {
     sloptimizePromptPath: resolved.sloptimizePromptPath,
     graphNavigationPromptPath: resolved.graphNavigationPromptPath,
   };
-  writeFileAtomic(configPath, JSON.stringify(existing, null, 2) + '\n', { mode: 0o600, dirMode: 0o700 });
+  writeAtomicNoFollow(configPath, JSON.stringify(existing, null, 2) + '\n', {
+    label: 'RainMaker config',
+    mode: 0o600,
+    dirMode: 0o700,
+  });
 
   return {
     ...resolved,
@@ -249,20 +286,69 @@ function persistToolingConfig(options = {}) {
   };
 }
 
+function parseHarnessList(raw, flagName = '--harness') {
+  if (raw === undefined || raw === null) {
+    throw new Error(`Invalid ${flagName}: expected one or more of ${VALID_HARNESSES.join(', ')}`);
+  }
+  const rawItems = Array.isArray(raw) ? raw : [raw];
+  if (rawItems.length === 0) {
+    throw new Error(`Invalid ${flagName}: expected one or more of ${VALID_HARNESSES.join(', ')}`);
+  }
+  const out = [];
+  const seen = new Set();
+  for (const item of rawItems) {
+    if (typeof item !== 'string') {
+      throw new Error(`Invalid ${flagName}: expected string harness identifier`);
+    }
+    const trimmedItem = item.trim();
+    if (!trimmedItem) {
+      throw new Error(`Invalid ${flagName}: empty harness value (allowed: ${VALID_HARNESSES.join(', ')})`);
+    }
+    const parts = trimmedItem.split(',');
+    for (const part of parts) {
+      const id = part.trim().toLowerCase();
+      if (!id) {
+        throw new Error(`Invalid ${flagName}: empty harness segment in "${trimmedItem}"`);
+      }
+      if (!VALID_HARNESS_SET.has(id)) {
+        throw new Error(`Unknown harness "${id}" for ${flagName} (allowed: ${VALID_HARNESSES.join(', ')})`);
+      }
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  if (out.length === 0) {
+    throw new Error(`Invalid ${flagName}: expected one or more of ${VALID_HARNESSES.join(', ')}`);
+  }
+  return out;
+}
+
 function parseCliArgs(argv = []) {
   const opts = {
     dryRun: false,
+    pull: false,
     noPull: false,
     json: false,
     help: false,
     sloptimizeMode: undefined,
     graphNavigationMode: undefined,
     antigravityMode: undefined,
+    harnesses: undefined,
   };
 
-  for (const arg of argv) {
+  const appendHarnesses = (raw, flagName) => {
+    const parsed = parseHarnessList(raw, flagName);
+    const merged = [...(opts.harnesses || []), ...parsed];
+    opts.harnesses = [...new Set(merged)];
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
     if (arg === '--dry-run') opts.dryRun = true;
-    else if (arg === '--no-pull') opts.noPull = true;
+    else if (arg === '--pull') { opts.pull = true; opts.noPull = false; }
+    else if (arg === '--no-pull') { opts.noPull = true; opts.pull = false; }
     else if (arg === '--json') opts.json = true;
     else if (arg === '--help' || arg === '-h') opts.help = true;
     else if (arg === '--sloptimize') opts.sloptimizeMode = 'enabled';
@@ -279,6 +365,17 @@ function parseCliArgs(argv = []) {
       normalizeAntigravityMode('', '--antigravity-mode', { requireValue: true });
     } else if (arg.startsWith('--antigravity-mode=')) {
       opts.antigravityMode = normalizeAntigravityMode(arg.slice('--antigravity-mode='.length), '--antigravity-mode', { requireValue: true });
+    } else if (arg === '--harness' || arg === '--harnesses') {
+      const next = argv[i + 1];
+      if (next === undefined || String(next).startsWith('-')) {
+        throw new Error(`Missing value for ${arg}: expected one or more of ${VALID_HARNESSES.join(', ')}`);
+      }
+      appendHarnesses(next, arg);
+      i += 1;
+    } else if (arg.startsWith('--harness=')) {
+      appendHarnesses(arg.slice('--harness='.length), '--harness');
+    } else if (arg.startsWith('--harnesses=')) {
+      appendHarnesses(arg.slice('--harnesses='.length), '--harnesses');
     } else {
       throw new Error(`Unknown installer option: ${String(arg).slice(0, 80)}`);
     }
@@ -286,36 +383,9 @@ function parseCliArgs(argv = []) {
   return opts;
 }
 
-function writeFileAtomic(filePath, content, options = {}) {
-  const dir = path.dirname(filePath);
-  const dirMode = options && options.dirMode !== undefined ? options.dirMode : 0o700;
-  fs.mkdirSync(dir, { recursive: true, mode: dirMode });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  const writeOpts = { encoding: 'utf8' };
-  if (options && options.mode !== undefined) writeOpts.mode = options.mode;
-  try {
-    fs.writeFileSync(tmp, content, writeOpts);
-    fs.renameSync(tmp, filePath);
-  } catch (err) {
-    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore */ }
-    throw err;
-  }
-}
-
 function readAndValidatePersonaManifest(rootDir = ROOT) {
   const manifestPath = path.join(rootDir, 'crew-persona.json');
-  const st = fs.lstatSync(manifestPath);
-  if (st.isSymbolicLink() || !st.isFile()) {
-    throw new Error(`Invalid crew-persona.json: must be a regular file (${manifestPath})`);
-  }
-  if (st.size <= 0 || st.size > MAX_PERSONA_MANIFEST_BYTES) {
-    throw new Error(`Invalid crew-persona.json: size ${st.size} exceeds 1..${MAX_PERSONA_MANIFEST_BYTES} bytes`);
-  }
-  const raw = fs.readFileSync(manifestPath, 'utf8');
-  const manifest = JSON.parse(raw);
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
-    throw new Error('Invalid crew-persona.json: root must be a JSON object');
-  }
+  const manifest = readPlainJsonObjectBounded(manifestPath, MAX_PERSONA_MANIFEST_BYTES, 'crew-persona.json');
   if (manifest.schemaVersion !== 1) {
     throw new Error(`Invalid crew-persona.json: schemaVersion must be 1, got ${manifest.schemaVersion}`);
   }
@@ -383,7 +453,14 @@ function registerPersonaPresence(options = {}) {
     };
   }
 
-  writeFileAtomic(personaPath, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 });
+  const descriptor = { ...manifest };
+  delete descriptor.installerTargets;
+  writeAtomicNoFollow(personaPath, JSON.stringify(descriptor, null, 2) + '\n', {
+    label: 'persona descriptor',
+    mode: 0o600,
+    dirMode: 0o700,
+    stopDir: crewDir,
+  });
 
   const event = {
     tsIso: new Date().toISOString(),
@@ -398,8 +475,12 @@ function registerPersonaPresence(options = {}) {
   if (Buffer.byteLength(line, 'utf8') > MAX_PRESENCE_LINE_BYTES) {
     throw new Error(`Presence event line exceeds ${MAX_PRESENCE_LINE_BYTES} bytes`);
   }
-  fs.mkdirSync(registryDir, { recursive: true, mode: 0o700 });
-  fs.appendFileSync(presencePath, line, { encoding: 'utf8', mode: 0o600 });
+  appendLineNoFollow(presencePath, line, {
+    label: 'presence registry',
+    mode: 0o600,
+    dirMode: 0o700,
+    stopDir: crewDir,
+  });
 
   return {
     registered: true,
@@ -410,6 +491,14 @@ function registerPersonaPresence(options = {}) {
     event,
     action: `registered ${personaPath}`,
   };
+}
+
+function isWithinDir(baseDir, candidate) {
+  const prefix = baseDir.endsWith(path.sep) ? baseDir : baseDir + path.sep;
+  if (process.platform === 'win32') {
+    return candidate.toLowerCase().startsWith(prefix.toLowerCase());
+  }
+  return candidate.startsWith(prefix);
 }
 
 function findBinaryOnPath(binaryName, env = process.env) {
@@ -431,7 +520,9 @@ function findBinaryOnPath(binaryName, env = process.env) {
       ];
   const searchDirs = [...new Set([...rawDirs, ...extraDirs])];
   const exts = isWin
-    ? (env.PATHEXT ? env.PATHEXT.split(';').filter(Boolean) : ['.exe', '.cmd', '.bat', '.ps1'])
+    ? (env.PATHEXT
+        ? env.PATHEXT.split(';').map((e) => e.trim().toLowerCase()).filter((e) => SAFE_PATHEXT.has(e))
+        : ['.exe', '.cmd', '.bat'])
     : [''];
 
   for (const dir of searchDirs) {
@@ -439,7 +530,9 @@ function findBinaryOnPath(binaryName, env = process.env) {
       const candidate = path.join(dir, isWin ? `${binaryName}${ext}` : binaryName);
       try {
         const st = fs.statSync(candidate);
-        if (st.isFile()) return candidate;
+        if (!st.isFile()) continue;
+        if (!isWin) fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
       } catch {
         continue;
       }
@@ -450,20 +543,13 @@ function findBinaryOnPath(binaryName, env = process.env) {
 
 function resolveSafeWindowsShim(binPath) {
   if (typeof binPath !== 'string' || !/\.(cmd|bat)$/i.test(binPath)) return null;
-  let st;
-  try {
-    st = fs.lstatSync(binPath);
-  } catch {
-    return null;
-  }
-  if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > MAX_SHIM_BYTES) return null;
-
   let content;
   try {
-    content = fs.readFileSync(binPath, 'utf8');
+    content = readRegularFileBounded(binPath, MAX_SHIM_BYTES, 'Windows shim');
   } catch {
     return null;
   }
+  if (!content) return null;
 
   const shimDir = path.resolve(path.dirname(binPath));
   let realShimDir;
@@ -481,20 +567,21 @@ function resolveSafeWindowsShim(binPath) {
     if (!rawToken || !/\.js$/i.test(rawToken)) continue;
 
     // Strip standard Windows npm shim directory prefix (%dp0% or %~dp0) before checking metacharacters.
-    let rel = rawToken.replace(/^(?:%~dp0|%dp0%)[\\/]*/i, '');
+    const rel = rawToken.replace(/^(?:%~dp0|%dp0%)[\\/]*/i, '');
     if (!rel) continue;
+    if (/[\\/]$/.test(rel)) continue;
     if (SHIM_META_RE.test(rel)) continue;
     if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rel)) continue;
     if (/^(?:[\\/]|[A-Za-z]:)/.test(rel)) continue;
 
-    const normalizedRel = rel.replace(/\\/g, path.sep).replace(/\//g, path.sep);
+    const normalizedRel = rel.replace(/[\\/]+/g, path.sep);
     const resolved = path.resolve(shimDir, normalizedRel);
-    if (!resolved.startsWith(shimDir + path.sep)) continue;
+    if (!isWithinDir(shimDir, resolved)) continue;
 
     try {
       const targetStat = fs.lstatSync(resolved);
       const realTarget = fs.realpathSync(resolved);
-      if (!realTarget.startsWith(realShimDir + path.sep)) continue;
+      if (!isWithinDir(realShimDir, realTarget)) continue;
       if (targetStat.isSymbolicLink()) {
         if (!fs.statSync(realTarget).isFile()) continue;
         return realTarget;
@@ -559,12 +646,14 @@ function pruneSupersededCacheDirs(cacheParent, activeVersion) {
   ) {
     return pruned;
   }
-  if (!fs.existsSync(resolvedParent)) return pruned;
+  assertNoAncestorSymlinks(resolvedParent, 'cache parent');
+  const parentStat = assertNotSymlinkIfExists(resolvedParent, 'cache parent');
+  if (!parentStat || !parentStat.isDirectory()) return pruned;
 
   for (const ent of fs.readdirSync(resolvedParent, { withFileTypes: true })) {
     if (ent.name === activeVersion) continue;
     const subPath = path.resolve(resolvedParent, ent.name);
-    if (!subPath.startsWith(resolvedParent + path.sep)) continue;
+    if (!isWithinDir(resolvedParent, subPath)) continue;
     try {
       const st = fs.lstatSync(subPath);
       if (st.isSymbolicLink()) {
@@ -588,7 +677,12 @@ function maybePullRepo(rootDir = ROOT, opts = {}) {
   if (opts.noPull) {
     return { attempted: false, pulled: false, skipped: true, reason: '--no-pull' };
   }
-  if (!fs.existsSync(path.join(rootDir, '.git'))) {
+  if (!opts.pull) {
+    return { attempted: false, pulled: false, skipped: true, reason: 'pull-disabled-by-default' };
+  }
+  const gitPath = path.join(rootDir, '.git');
+  const gitStat = assertNotSymlinkIfExists(gitPath, '.git');
+  if (!gitStat) {
     return { attempted: false, pulled: false, skipped: true, reason: 'not-a-git-repo' };
   }
   const env = opts.env || process.env;
@@ -599,7 +693,19 @@ function maybePullRepo(rootDir = ROOT, opts = {}) {
   if (!gitBin) {
     return { attempted: false, pulled: false, skipped: true, reason: 'git-not-found' };
   }
-  const res = runCliSafe(gitBin, ['-C', rootDir, 'pull', '--ff-only'], env, 15000);
+  const branchRes = runCliSafe(gitBin, ['-C', rootDir, 'rev-parse', '--abbrev-ref', 'HEAD'], env, 5000);
+  if (!branchRes.ok || branchRes.stdout !== 'main') {
+    return { attempted: false, pulled: false, skipped: true, reason: 'non-main-branch' };
+  }
+  const remoteRes = runCliSafe(gitBin, ['-C', rootDir, 'remote', 'get-url', 'origin'], env, 5000);
+  if (!remoteRes.ok || !remoteRes.stdout) {
+    return { attempted: false, pulled: false, skipped: true, reason: 'no-origin-remote' };
+  }
+  const statusRes = runCliSafe(gitBin, ['-C', rootDir, 'status', '--porcelain'], env, 5000);
+  if (!statusRes.ok || statusRes.stdout.length > 0) {
+    return { attempted: false, pulled: false, skipped: true, reason: 'dirty-worktree' };
+  }
+  const res = runCliSafe(gitBin, ['-C', rootDir, 'pull', '--ff-only', 'origin', 'main', '--tags'], env, 15000);
   return {
     attempted: true,
     pulled: res.ok,
@@ -610,12 +716,14 @@ function maybePullRepo(rootDir = ROOT, opts = {}) {
 }
 
 function copyTreeFiltered(srcDir, destDir) {
+  assertNoAncestorSymlinks(destDir, 'plugin destination');
+  assertNoSymlinksInTree(destDir, 'plugin destination');
   fs.mkdirSync(destDir, { recursive: true });
   for (const item of SYNC_ITEMS) {
     const srcPath = path.join(srcDir, item);
     if (!fs.existsSync(srcPath)) continue;
     const destPath = path.join(destDir, item);
-    fs.cpSync(srcPath, destPath, { recursive: true, force: true });
+    copyTreeNoFollow(srcPath, destPath, `plugin item (${item})`, destDir);
   }
 }
 
@@ -626,77 +734,289 @@ function getLatestCommitSha() {
   return res.ok ? res.stdout.slice(0, 40) : '';
 }
 
+function scanTomlLineCode(line, multilineQuote) {
+  let i = 0;
+  let quote = multilineQuote;
+  let codeEnd = line.length;
+  while (i < line.length) {
+    const ch = line[i];
+    if (quote === '"""') {
+      if (ch === '\\') { i += 2; continue; }
+      if (line.startsWith('"""', i)) { quote = null; i += 3; continue; }
+      i += 1;
+      continue;
+    }
+    if (quote === "'''") {
+      if (line.startsWith("'''", i)) { quote = null; i += 3; continue; }
+      i += 1;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === '"') { quote = null; i += 1; continue; }
+      i += 1;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") { quote = null; i += 1; continue; }
+      i += 1;
+      continue;
+    }
+    if (ch === '#') {
+      codeEnd = i;
+      break;
+    }
+    if (line.startsWith('"""', i)) { quote = '"""'; i += 3; continue; }
+    if (line.startsWith("'''", i)) { quote = "'''"; i += 3; continue; }
+    if (ch === '"') { quote = '"'; i += 1; continue; }
+    if (ch === "'") { quote = "'"; i += 1; continue; }
+    i += 1;
+  }
+  const nextMultiline = (quote === '"""' || quote === "'''") ? quote : null;
+  return { codePart: line.slice(0, codeEnd), nextMultiline };
+}
+
+function parseTomlStringArrayAt(text, eqEndPos) {
+  let pos = eqEndPos;
+  while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t')) {
+    pos += 1;
+  }
+  if (pos >= text.length || text[pos] !== '[') {
+    throw new Error('Invalid [plugins].enabled in Grok config.toml: expected "["');
+  }
+  pos += 1;
+
+  const values = [];
+  const skipWsAndComments = () => {
+    while (pos < text.length) {
+      const ch = text[pos];
+      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+        pos += 1;
+        continue;
+      }
+      if (ch === '#') {
+        while (pos < text.length && text[pos] !== '\n') pos += 1;
+        continue;
+      }
+      break;
+    }
+  };
+
+  while (true) {
+    skipWsAndComments();
+    if (pos >= text.length) {
+      throw new Error('Invalid [plugins].enabled in Grok config.toml: unclosed "["');
+    }
+    if (text[pos] === ']') {
+      pos += 1;
+      break;
+    }
+    const quoteChar = text[pos];
+    if (quoteChar === '"') {
+      pos += 1;
+      let val = '';
+      let closed = false;
+      while (pos < text.length) {
+        const ch = text[pos];
+        if (ch === '\n' || ch === '\r') {
+          throw new Error('Invalid [plugins].enabled in Grok config.toml: unclosed string quote');
+        }
+        if (ch === '\\') {
+          pos += 1;
+          if (pos >= text.length || text[pos] === '\n') {
+            throw new Error('Invalid [plugins].enabled in Grok config.toml: unclosed escape in string');
+          }
+          const esc = text[pos];
+          pos += 1;
+          if (esc === '"' || esc === '\\') val += esc;
+          else if (esc === 'n') val += '\n';
+          else if (esc === 't') val += '\t';
+          else if (esc === 'r') val += '\r';
+          else val += esc;
+          continue;
+        }
+        if (ch === '"') {
+          pos += 1;
+          closed = true;
+          break;
+        }
+        val += ch;
+        pos += 1;
+      }
+      if (!closed) {
+        throw new Error('Invalid [plugins].enabled in Grok config.toml: unclosed string quote');
+      }
+      if (val.trim()) values.push(val.trim());
+    } else if (quoteChar === "'") {
+      pos += 1;
+      let val = '';
+      let closed = false;
+      while (pos < text.length) {
+        const ch = text[pos];
+        if (ch === '\n' || ch === '\r') {
+          throw new Error('Invalid [plugins].enabled in Grok config.toml: unclosed string quote');
+        }
+        if (ch === "'") {
+          pos += 1;
+          closed = true;
+          break;
+        }
+        val += ch;
+        pos += 1;
+      }
+      if (!closed) {
+        throw new Error('Invalid [plugins].enabled in Grok config.toml: unclosed string quote');
+      }
+      if (val.trim()) values.push(val.trim());
+    } else {
+      throw new Error('Invalid [plugins].enabled in Grok config.toml: unexpected token in array');
+    }
+
+    skipWsAndComments();
+    if (pos >= text.length) {
+      throw new Error('Invalid [plugins].enabled in Grok config.toml: unclosed "["');
+    }
+    if (text[pos] === ',') {
+      pos += 1;
+      continue;
+    }
+    if (text[pos] === ']') {
+      pos += 1;
+      break;
+    }
+    throw new Error('Invalid [plugins].enabled in Grok config.toml: expected "," or "]"');
+  }
+
+  while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t' || text[pos] === '\r')) {
+    pos += 1;
+  }
+  if (pos < text.length && text[pos] === '#') {
+    while (pos < text.length && text[pos] !== '\n') pos += 1;
+  }
+  if (pos < text.length && text[pos] !== '\n') {
+    throw new Error('Invalid [plugins].enabled in Grok config.toml: unexpected trailing content after "]"');
+  }
+
+  return { values, endPos: pos };
+}
+
 /**
  * Safely merges a plugin ID into the `[plugins]` section's `enabled = [...]` array in Grok's config.toml,
- * collapsing any duplicate `enabled = [...]` lines so sibling Crew plugins never overwrite each other.
+ * collapsing any duplicate or multiline `enabled = [...]` spans so sibling Crew plugins never overwrite each other.
  */
 function mergeGrokEnabledPluginsToml(tomlContent, pluginId) {
   if (typeof pluginId !== 'string' || !GROK_PLUGIN_ID_RE.test(pluginId)) {
     throw new Error(`Invalid Grok pluginId "${String(pluginId)}": must match ${GROK_PLUGIN_ID_RE}`);
   }
-  const text = String(tomlContent || '');
-  if (!text.includes('[plugins]')) {
-    return text.trimEnd() + `\n\n[plugins]\nenabled = ["${pluginId}"]\n`;
-  }
-
+  const text = String(tomlContent || '').replace(/\r\n/g, '\n');
   const lines = text.split('\n');
-  const out = [];
+  const lineStarts = [];
+  let offset = 0;
+  for (const line of lines) {
+    lineStarts.push(offset);
+    offset += line.length + 1;
+  }
+
+  let hasPluginsSection = false;
   let inPlugins = false;
+  let multilineQuote = null;
+  let pluginsHeaderLine = -1;
+  let pluginsLastLine = -1;
   const collected = new Set();
-  let insertedEnabledLine = false;
+  const spans = [];
 
-  let scanInPlugins = false;
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (/^\[.+\]$/.test(trimmed)) {
-      scanInPlugins = trimmed === '[plugins]';
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const startedInMultiline = multilineQuote !== null;
+    const { codePart, nextMultiline } = scanTomlLineCode(lines[idx], multilineQuote);
+    multilineQuote = nextMultiline;
+    if (startedInMultiline) continue;
+
+    const trimmedCode = codePart.trim();
+    if (!trimmedCode) continue;
+
+    if (/^\[{1,2}\s*[^\]]+\s*\]{1,2}$/.test(trimmedCode)) {
+      if (/^\[\s*plugins\s*\]$/.test(trimmedCode)) {
+        hasPluginsSection = true;
+        inPlugins = true;
+        pluginsHeaderLine = idx;
+        pluginsLastLine = idx;
+      } else {
+        inPlugins = false;
+      }
       continue;
     }
-    if (scanInPlugins && /^enabled\s*=\s*\[/.test(trimmed)) {
-      const matches = trimmed.match(/"([^"]+)"|'([^']+)'/g) || [];
-      for (const m of matches) {
-        const clean = m.slice(1, -1).trim();
-        if (clean) collected.add(clean);
+
+    if (inPlugins) {
+      pluginsLastLine = idx;
+      if (/^\s*enabled\s*=/.test(codePart)) {
+        const eqOffset = lines[idx].indexOf('=');
+        const parsed = parseTomlStringArrayAt(text, lineStarts[idx] + eqOffset + 1);
+        for (const v of parsed.values) collected.add(v);
+
+        let endLine = idx;
+        while (endLine + 1 < lineStarts.length && lineStarts[endLine + 1] <= parsed.endPos) {
+          endLine += 1;
+        }
+        spans.push({ startLine: idx, endLine });
+        multilineQuote = null;
+        idx = endLine;
+        pluginsLastLine = endLine;
       }
     }
   }
+
   collected.add(pluginId);
-  const formattedArray = `enabled = [${[...collected].map((p) => `"${p}"`).join(', ')}]`;
+  const formattedLine = `enabled = [${[...collected].map((p) => JSON.stringify(p)).join(', ')}]`;
 
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (/^\[.+\]$/.test(trimmed)) {
-      if (inPlugins && !insertedEnabledLine) {
-        out.push(formattedArray);
-        insertedEnabledLine = true;
-      }
-      inPlugins = trimmed === '[plugins]';
-      out.push(line);
-      continue;
-    }
-    if (inPlugins && /^enabled\s*=\s*\[/.test(trimmed)) {
-      if (!insertedEnabledLine) {
-        out.push(formattedArray);
-        insertedEnabledLine = true;
-      }
-      continue;
-    }
-    out.push(line);
+  if (!hasPluginsSection) {
+    const prefix = text.trimEnd();
+    return prefix ? `${prefix}\n\n[plugins]\n${formattedLine}\n` : `[plugins]\n${formattedLine}\n`;
   }
-  if (inPlugins && !insertedEnabledLine) {
-    out.push(formattedArray);
+
+  const out = [];
+  if (spans.length > 0) {
+    let spanIdx = 0;
+    let emitted = false;
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const span = spans[spanIdx];
+      if (span && idx >= span.startLine && idx <= span.endLine) {
+        if (!emitted) {
+          out.push(formattedLine);
+          emitted = true;
+        }
+        if (idx === span.endLine) spanIdx += 1;
+        continue;
+      }
+      out.push(lines[idx]);
+    }
+  } else {
+    const insertAfter = pluginsLastLine >= pluginsHeaderLine ? pluginsLastLine : pluginsHeaderLine;
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      out.push(lines[idx]);
+      if (idx === insertAfter) {
+        out.push(formattedLine);
+      }
+    }
   }
-  return out.join('\n');
+
+  let result = out.join('\n');
+  if (!result.endsWith('\n')) result += '\n';
+  return result;
 }
 
 function syncClaudeCode(binPath, home, version, commitSha, opts) {
   const claudeRoot = opts.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
   const pluginsRoot = path.join(claudeRoot, 'plugins');
   const hasDir = fs.existsSync(claudeRoot);
-  if (!binPath && !hasDir) return { harness: 'Claude Code', detected: false, action: 'skipped (not installed)' };
+  if (!binPath && !hasDir) return { id: 'claude', harness: HARNESS_LABELS.claude, detected: false, action: 'skipped (not installed)' };
   if (opts.dryRun) {
-    return { harness: 'Claude Code', detected: true, binary: binPath || claudeRoot, action: `would update to v${version}` };
+    return { id: 'claude', harness: HARNESS_LABELS.claude, detected: true, binary: binPath || claudeRoot, action: `would update to v${version}` };
   }
+
+  assertNoAncestorSymlinks(claudeRoot, 'Claude config dir');
+  assertNoAncestorSymlinks(pluginsRoot, 'Claude plugins dir');
+  fs.mkdirSync(claudeRoot, { recursive: true });
+  fs.mkdirSync(pluginsRoot, { recursive: true });
 
   const actions = [];
   if (binPath) {
@@ -709,76 +1029,98 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
     actions.push('CLI updated');
   }
 
-  if (fs.existsSync(pluginsRoot)) {
-    const nowIso = new Date().toISOString();
-    const mpDir = path.join(pluginsRoot, 'marketplaces', 'rainmaker');
-    copyTreeFiltered(ROOT, mpDir);
+  const nowIso = new Date().toISOString();
+  const mpDir = path.join(pluginsRoot, 'marketplaces', 'rainmaker');
+  copyTreeFiltered(ROOT, mpDir);
 
-    const cacheParent = path.join(pluginsRoot, 'cache', 'rainmaker', 'rainmaker');
-    const targetCacheDir = path.join(cacheParent, version);
-    copyTreeFiltered(ROOT, targetCacheDir);
-    const prunedClaude = pruneSupersededCacheDirs(cacheParent, version);
+  const cacheParent = path.join(pluginsRoot, 'cache', 'rainmaker', 'rainmaker');
+  const targetCacheDir = path.join(cacheParent, version);
+  copyTreeFiltered(ROOT, targetCacheDir);
+  const prunedClaude = pruneSupersededCacheDirs(cacheParent, version);
 
-    const knownMpFile = path.join(pluginsRoot, 'known_marketplaces.json');
-    try {
-      const known = fs.existsSync(knownMpFile) ? JSON.parse(fs.readFileSync(knownMpFile, 'utf8')) : {};
-      known.rainmaker = {
-        source: { source: 'github', repo: REPO_SLUG },
-        installLocation: mpDir,
-        lastUpdated: nowIso,
-      };
-      fs.writeFileSync(knownMpFile, JSON.stringify(known, null, 2) + '\n');
-    } catch {}
+  const knownMpFile = path.join(pluginsRoot, 'known_marketplaces.json');
+  const known = assertNotSymlinkIfExists(knownMpFile, 'Claude known_marketplaces.json')
+    ? readPlainJsonObjectBounded(knownMpFile, MAX_REGISTRY_BYTES, 'Claude known_marketplaces.json', pluginsRoot)
+    : {};
+  known.rainmaker = {
+    source: { source: 'github', repo: REPO_SLUG },
+    installLocation: mpDir,
+    lastUpdated: nowIso,
+  };
+  writeAtomicNoFollow(knownMpFile, JSON.stringify(known, null, 2) + '\n', {
+    label: 'Claude known_marketplaces.json',
+    mode: 0o600,
+    dirMode: 0o700,
+    stopDir: pluginsRoot,
+  });
 
-    const installedFile = path.join(pluginsRoot, 'installed_plugins.json');
-    if (fs.existsSync(installedFile)) {
-      try {
-        const data = JSON.parse(fs.readFileSync(installedFile, 'utf8'));
-        data.plugins = data.plugins || {};
-        const prevEntry = Array.isArray(data.plugins['rainmaker@rainmaker']) && data.plugins['rainmaker@rainmaker'][0];
-        data.plugins['rainmaker@rainmaker'] = [
-          {
-            scope: (prevEntry && prevEntry.scope) || 'user',
-            installPath: targetCacheDir,
-            version,
-            installedAt: (prevEntry && prevEntry.installedAt) || nowIso,
-            lastUpdated: nowIso,
-            ...(commitSha ? { gitCommitSha: commitSha } : {}),
-          },
-        ];
-        fs.writeFileSync(installedFile, JSON.stringify(data, null, 2) + '\n');
-      } catch {}
-    }
-
-    const settingsFile = path.join(claudeRoot, 'settings.json');
-    if (fs.existsSync(settingsFile)) {
-      try {
-        const s = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
-        s.enabledPlugins = s.enabledPlugins || {};
-        s.enabledPlugins['rainmaker@rainmaker'] = true;
-        s.extraKnownMarketplaces = s.extraKnownMarketplaces || {};
-        s.extraKnownMarketplaces.rainmaker = {
-          source: { source: 'github', repo: REPO_SLUG },
-        };
-        fs.writeFileSync(settingsFile, JSON.stringify(s, null, 2) + '\n');
-      } catch {}
-    }
-    actions.push(
-      `cache & marketplaces synced -> v${version}${prunedClaude.length ? ` (pruned ${prunedClaude.length} old cache dir${prunedClaude.length === 1 ? '' : 's'})` : ''}`
-    );
+  const installedFile = path.join(pluginsRoot, 'installed_plugins.json');
+  const data = assertNotSymlinkIfExists(installedFile, 'Claude installed_plugins.json')
+    ? readPlainJsonObjectBounded(installedFile, MAX_REGISTRY_BYTES, 'Claude installed_plugins.json', pluginsRoot)
+    : { version: 2, plugins: {} };
+  if (data.plugins === undefined) data.plugins = {};
+  if (!isPlainObject(data.plugins)) {
+    throw new Error('Invalid Claude installed_plugins.json: "plugins" must be a plain object');
   }
+  const prevEntry = Array.isArray(data.plugins['rainmaker@rainmaker']) && data.plugins['rainmaker@rainmaker'][0];
+  data.plugins['rainmaker@rainmaker'] = [
+    {
+      scope: (prevEntry && prevEntry.scope) || 'user',
+      installPath: targetCacheDir,
+      version,
+      installedAt: (prevEntry && prevEntry.installedAt) || nowIso,
+      lastUpdated: nowIso,
+      ...(commitSha ? { gitCommitSha: commitSha } : {}),
+    },
+  ];
+  writeAtomicNoFollow(installedFile, JSON.stringify(data, null, 2) + '\n', {
+    label: 'Claude installed_plugins.json',
+    mode: 0o600,
+    dirMode: 0o700,
+    stopDir: pluginsRoot,
+  });
 
-  return { harness: 'Claude Code', detected: true, binary: binPath || claudeRoot, action: actions.join(' · ') };
+  const settingsFile = path.join(claudeRoot, 'settings.json');
+  const s = assertNotSymlinkIfExists(settingsFile, 'Claude settings.json')
+    ? readPlainJsonObjectBounded(settingsFile, MAX_REGISTRY_BYTES, 'Claude settings.json', claudeRoot)
+    : {};
+  if (s.enabledPlugins === undefined) s.enabledPlugins = {};
+  if (!isPlainObject(s.enabledPlugins)) {
+    throw new Error('Invalid Claude settings.json: "enabledPlugins" must be a plain object');
+  }
+  s.enabledPlugins['rainmaker@rainmaker'] = true;
+  if (s.extraKnownMarketplaces === undefined) s.extraKnownMarketplaces = {};
+  if (!isPlainObject(s.extraKnownMarketplaces)) {
+    throw new Error('Invalid Claude settings.json: "extraKnownMarketplaces" must be a plain object');
+  }
+  s.extraKnownMarketplaces.rainmaker = {
+    source: { source: 'github', repo: REPO_SLUG },
+  };
+  writeAtomicNoFollow(settingsFile, JSON.stringify(s, null, 2) + '\n', {
+    label: 'Claude settings.json',
+    mode: 0o600,
+    dirMode: 0o700,
+    stopDir: claudeRoot,
+  });
+
+  actions.push(
+    `cache & marketplaces synced -> v${version}${prunedClaude.length ? ` (pruned ${prunedClaude.length} old cache dir${prunedClaude.length === 1 ? '' : 's'})` : ''}`
+  );
+
+  return { id: 'claude', harness: HARNESS_LABELS.claude, detected: true, binary: binPath || claudeRoot, action: actions.join(' · ') };
 }
 
 function syncCodex(binPath, home, version, opts) {
   migrateCodexConfig({ home, env: opts.env, binary: binPath, dryRun: opts.dryRun });
   const codexRoot = opts.env.CODEX_HOME || path.join(home, '.codex');
   const hasDir = fs.existsSync(codexRoot);
-  if (!binPath && !hasDir) return { harness: 'OpenAI Codex', detected: false, action: 'skipped (not installed)' };
+  if (!binPath && !hasDir) return { id: 'codex', harness: HARNESS_LABELS.codex, detected: false, action: 'skipped (not installed)' };
   if (opts.dryRun) {
-    return { harness: 'OpenAI Codex', detected: true, binary: binPath || codexRoot, action: `would update to v${version}` };
+    return { id: 'codex', harness: HARNESS_LABELS.codex, detected: true, binary: binPath || codexRoot, action: `would update to v${version}` };
   }
+
+  assertNoAncestorSymlinks(codexRoot, 'Codex root');
+  fs.mkdirSync(codexRoot, { recursive: true });
 
   const actions = [];
   if (binPath) {
@@ -787,52 +1129,61 @@ function syncCodex(binPath, home, version, opts) {
   }
 
   const cacheParent = path.join(codexRoot, 'plugins', 'cache', 'rainmaker', 'rainmaker');
-  if (fs.existsSync(codexRoot)) {
-    const targetCacheDir = path.join(cacheParent, version);
-    copyTreeFiltered(ROOT, targetCacheDir);
-    const prunedCodex = pruneSupersededCacheDirs(cacheParent, version);
+  const targetCacheDir = path.join(cacheParent, version);
+  copyTreeFiltered(ROOT, targetCacheDir);
+  const prunedCodex = pruneSupersededCacheDirs(cacheParent, version);
 
-    const codexConfig = path.join(codexRoot, 'config.toml');
-    if (fs.existsSync(codexConfig)) {
-      try {
-        let toml = fs.readFileSync(codexConfig, 'utf8');
-        let changed = false;
-        if (!toml.includes('[marketplaces.rainmaker]')) {
-          toml = toml.trimEnd() + `\n\n[marketplaces.rainmaker]\nsource_type = "git"\nsource = "${REPO_GIT_URL}"\n`;
-          changed = true;
-        }
-        if (!toml.includes('[plugins."rainmaker@rainmaker"]')) {
-          toml = toml.trimEnd() + '\n\n[plugins."rainmaker@rainmaker"]\nenabled = true\n';
-          changed = true;
-        } else {
-          const updated = toml.replace(
-            /(\[plugins\."rainmaker@rainmaker"\]\s*\n\s*enabled\s*=\s*)false/g,
-            '$1true'
-          );
-          if (updated !== toml) {
-            toml = updated;
-            changed = true;
-          }
-        }
-        if (changed) fs.writeFileSync(codexConfig, toml, 'utf8');
-      } catch {}
-    }
-
-    actions.push(
-      `cache & config.toml synced -> v${version}${prunedCodex.length ? ` (pruned ${prunedCodex.length} old cache dir${prunedCodex.length === 1 ? '' : 's'})` : ''}`
+  const codexConfig = path.join(codexRoot, 'config.toml');
+  const hasCodexConfig = Boolean(assertNotSymlinkIfExists(codexConfig, 'Codex config.toml'));
+  let toml = hasCodexConfig
+    ? readRegularFileBounded(codexConfig, MAX_REGISTRY_BYTES, 'Codex config.toml', codexRoot)
+    : '';
+  let changed = !hasCodexConfig;
+  if (!toml.includes('[marketplaces.rainmaker]')) {
+    const prefix = toml.trimEnd();
+    toml = (prefix ? `${prefix}\n\n` : '') + `[marketplaces.rainmaker]\nsource_type = "git"\nsource = "${REPO_GIT_URL}"\n`;
+    changed = true;
+  }
+  if (!toml.includes('[plugins."rainmaker@rainmaker"]')) {
+    const prefix = toml.trimEnd();
+    toml = (prefix ? `${prefix}\n\n` : '') + '[plugins."rainmaker@rainmaker"]\nenabled = true\n';
+    changed = true;
+  } else {
+    const updated = toml.replace(
+      /(\[plugins\."rainmaker@rainmaker"\]\s*\n\s*enabled\s*=\s*)false/g,
+      '$1true'
     );
+    if (updated !== toml) {
+      toml = updated;
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeAtomicNoFollow(codexConfig, toml, {
+      label: 'Codex config.toml',
+      mode: 0o600,
+      dirMode: 0o700,
+      stopDir: codexRoot,
+    });
   }
 
-  return { harness: 'OpenAI Codex', detected: true, binary: binPath || codexRoot, action: actions.join(' · ') || `updated to v${version}` };
+  actions.push(
+    `cache & config.toml synced -> v${version}${prunedCodex.length ? ` (pruned ${prunedCodex.length} old cache dir${prunedCodex.length === 1 ? '' : 's'})` : ''}`
+  );
+
+  return { id: 'codex', harness: HARNESS_LABELS.codex, detected: true, binary: binPath || codexRoot, action: actions.join(' · ') || `updated to v${version}` };
 }
 
 function syncGrok(binPath, home, version, commitSha, opts) {
   const grokRoot = path.join(home, '.grok');
   const hasDir = fs.existsSync(grokRoot);
-  if (!binPath && !hasDir) return { harness: 'Grok CLI', detected: false, action: 'skipped (not installed)' };
+  if (!binPath && !hasDir) return { id: 'grok', harness: HARNESS_LABELS.grok, detected: false, action: 'skipped (not installed)' };
   if (opts.dryRun) {
-    return { harness: 'Grok CLI', detected: true, binary: binPath || grokRoot, action: `would update to v${version}` };
+    return { id: 'grok', harness: HARNESS_LABELS.grok, detected: true, binary: binPath || grokRoot, action: `would update to v${version}` };
   }
+
+  assertNoAncestorSymlinks(grokRoot, 'Grok root');
+  fs.mkdirSync(grokRoot, { recursive: true });
 
   const actions = [];
   if (binPath) {
@@ -841,56 +1192,69 @@ function syncGrok(binPath, home, version, commitSha, opts) {
 
   const nowIso = new Date().toISOString();
   const grokConfig = path.join(grokRoot, 'config.toml');
-  if (fs.existsSync(grokConfig)) {
-    try {
-      const raw = fs.readFileSync(grokConfig, 'utf8');
-      const normalized = mergeGrokEnabledPluginsToml(raw, 'rainmaker');
-      if (normalized !== raw) {
-        fs.writeFileSync(grokConfig, normalized, 'utf8');
-        actions.push('merged config.toml');
-      }
-    } catch {}
+  const hasGrokConfig = Boolean(assertNotSymlinkIfExists(grokConfig, 'Grok config.toml'));
+  const raw = hasGrokConfig
+    ? readRegularFileBounded(grokConfig, MAX_REGISTRY_BYTES, 'Grok config.toml', grokRoot)
+    : '';
+  const normalized = mergeGrokEnabledPluginsToml(raw, 'rainmaker');
+  if (!hasGrokConfig || normalized !== raw) {
+    writeAtomicNoFollow(grokConfig, normalized, {
+      label: 'Grok config.toml',
+      mode: 0o600,
+      dirMode: 0o700,
+      stopDir: grokRoot,
+    });
+    actions.push('merged config.toml');
   }
 
   const installedDir = path.join(grokRoot, 'installed-plugins');
-  if (fs.existsSync(installedDir)) {
-    const entries = fs.readdirSync(installedDir).filter((e) => e.toLowerCase().startsWith('rainmaker'));
-    const targetFolder = entries[0] || 'rainmaker-local';
-    const targetPath = path.join(installedDir, targetFolder);
-    copyTreeFiltered(ROOT, targetPath);
+  assertNoAncestorSymlinks(installedDir, 'Grok installed-plugins dir', grokRoot);
+  fs.mkdirSync(installedDir, { recursive: true });
+  const entries = fs.readdirSync(installedDir).filter((e) => e.toLowerCase().startsWith('rainmaker'));
+  const targetFolder = entries[0] || 'rainmaker-local';
+  const targetPath = path.join(installedDir, targetFolder);
+  copyTreeFiltered(ROOT, targetPath);
 
-    const regFile = path.join(installedDir, 'registry.json');
-    try {
-      const reg = fs.existsSync(regFile) ? JSON.parse(fs.readFileSync(regFile, 'utf8')) : { version: 1, repos: {} };
-      reg.repos = reg.repos || {};
-      const existing = reg.repos[targetFolder];
-      reg.repos[targetFolder] = {
-        kind: {
-          type: 'Git',
-          url: REPO_URL,
-          commit: commitSha || (existing && existing.kind && existing.kind.commit) || 'HEAD',
-        },
-        installed_at: (existing && existing.installed_at) || nowIso,
-        updated_at: nowIso,
-        path: targetPath,
-        plugins: { rainmaker: {} },
-      };
-      fs.writeFileSync(regFile, JSON.stringify(reg, null, 2) + '\n');
-    } catch {}
-    actions.push(`synced ${targetFolder} -> v${version}`);
+  const regFile = path.join(installedDir, 'registry.json');
+  const reg = assertNotSymlinkIfExists(regFile, 'Grok registry.json')
+    ? readPlainJsonObjectBounded(regFile, MAX_REGISTRY_BYTES, 'Grok registry.json', installedDir)
+    : { version: 1, repos: {} };
+  if (reg.repos === undefined) reg.repos = {};
+  if (!isPlainObject(reg.repos)) {
+    throw new Error('Invalid Grok registry.json: "repos" must be a plain object');
   }
+  const existing = reg.repos[targetFolder];
+  reg.repos[targetFolder] = {
+    kind: {
+      type: 'Git',
+      url: REPO_URL,
+      commit: commitSha || (existing && existing.kind && existing.kind.commit) || 'HEAD',
+    },
+    installed_at: (existing && existing.installed_at) || nowIso,
+    updated_at: nowIso,
+    path: targetPath,
+    plugins: { rainmaker: {} },
+  };
+  writeAtomicNoFollow(regFile, JSON.stringify(reg, null, 2) + '\n', {
+    label: 'Grok registry.json',
+    mode: 0o600,
+    dirMode: 0o700,
+    stopDir: installedDir,
+  });
+  actions.push(`synced ${targetFolder} -> v${version}`);
 
-  return { harness: 'Grok CLI', detected: true, binary: binPath || grokRoot, action: actions.join(' · ') || `updated to v${version}` };
+  return { id: 'grok', harness: HARNESS_LABELS.grok, detected: true, binary: binPath || grokRoot, action: actions.join(' · ') || `updated to v${version}` };
 }
 
 function syncAntigravity(binPath, home, version, opts) {
   const agyPluginDir = path.join(home, '.gemini', 'config', 'plugins', 'rainmaker');
   const hasDir = fs.existsSync(path.join(home, '.gemini', 'config', 'plugins'));
   const antigravityMode = resolveAntigravityMode(opts, opts && opts.env);
-  if (!binPath && !hasDir) return { harness: 'Antigravity CLI', detected: false, action: 'skipped (not installed)' };
+  if (!binPath && !hasDir) return { id: 'antigravity', harness: HARNESS_LABELS.antigravity, detected: false, action: 'skipped (not installed)' };
   if (opts.dryRun) {
     return {
-      harness: 'Antigravity CLI',
+      id: 'antigravity',
+      harness: HARNESS_LABELS.antigravity,
       detected: true,
       binary: binPath || agyPluginDir,
       action: `would update to v${version} (mode=${antigravityMode})`,
@@ -908,7 +1272,8 @@ function syncAntigravity(binPath, home, version, opts) {
     syncAntigravityGlobalRule(home, antigravityMode);
   }
   return {
-    harness: 'Antigravity CLI',
+    id: 'antigravity',
+    harness: HARNESS_LABELS.antigravity,
     detected: true,
     binary: binPath || agyPluginDir,
     action: shouldSyncPlugin
@@ -920,95 +1285,155 @@ function syncAntigravity(binPath, home, version, opts) {
 function syncGeminiCli(binPath, home, version, opts) {
   const geminiExtRoot = path.join(home, '.gemini', 'extensions');
   const hasDir = fs.existsSync(geminiExtRoot);
-  if (!binPath && !hasDir) return { harness: 'Gemini CLI', detected: false, action: 'skipped (not installed)' };
+  if (!binPath && !hasDir) return { id: 'gemini', harness: HARNESS_LABELS.gemini, detected: false, action: 'skipped (not installed)' };
   if (opts.dryRun) {
-    return { harness: 'Gemini CLI', detected: true, binary: binPath || geminiExtRoot, action: `would update to v${version}` };
+    return { id: 'gemini', harness: HARNESS_LABELS.gemini, detected: true, binary: binPath || geminiExtRoot, action: `would update to v${version}` };
   }
 
   const extDir = path.join(geminiExtRoot, 'rainmaker');
   if (fs.existsSync(path.join(home, '.gemini'))) {
+    assertNoAncestorSymlinks(geminiExtRoot, 'Gemini extensions dir');
+    assertNoAncestorSymlinks(extDir, 'Gemini extension dir');
     copyTreeFiltered(ROOT, extDir);
   }
-  return { harness: 'Gemini CLI', detected: true, binary: binPath || extDir, action: `synced ~/.gemini/extensions/rainmaker -> v${version}` };
+  return { id: 'gemini', harness: HARNESS_LABELS.gemini, detected: true, binary: binPath || extDir, action: `synced ~/.gemini/extensions/rainmaker -> v${version}` };
 }
 
 function syncCopilotCli(binPath, version, opts) {
-  if (!binPath) return { harness: 'GitHub Copilot CLI', detected: false, action: 'skipped (not installed)' };
+  if (!binPath) return { id: 'copilot', harness: HARNESS_LABELS.copilot, detected: false, action: 'skipped (not installed)' };
   if (opts.dryRun) {
-    return { harness: 'GitHub Copilot CLI', detected: true, binary: binPath, action: `would update to v${version}` };
+    return { id: 'copilot', harness: HARNESS_LABELS.copilot, detected: true, binary: binPath, action: `would update to v${version}` };
   }
   runCliSafe(binPath, ['plugin', 'marketplace', 'add', REPO_SLUG], opts.env);
   const up = runCliSafe(binPath, ['plugin', 'update', 'rainmaker@rainmaker'], opts.env);
   if (!up.ok) runCliSafe(binPath, ['plugin', 'install', 'rainmaker@rainmaker'], opts.env);
-  return { harness: 'GitHub Copilot CLI', detected: true, binary: binPath, action: `CLI updated -> v${version}` };
+  return { id: 'copilot', harness: HARNESS_LABELS.copilot, detected: true, binary: binPath, action: `CLI updated -> v${version}` };
 }
 
-function syncPiAndOpenCode(bins, home, version, opts) {
-  const results = [];
+function syncPi(bins, home, version, opts) {
   const piBin = bins.pi || bins.omp;
   const piDir = path.join(home, '.pi', 'agent', 'extensions');
   if (piBin || fs.existsSync(piDir)) {
     if (opts.dryRun) {
-      results.push({ harness: 'Pi / Oh My Pi', detected: true, binary: piBin || piDir, action: `would sync pi-extension -> v${version}` });
-    } else {
-      if (piBin) runCliSafe(piBin, ['install', ROOT], opts.env);
-      results.push({ harness: 'Pi / Oh My Pi', detected: true, binary: piBin || piDir, action: `synced pi-extension -> v${version}` });
+      return { id: 'pi', harness: HARNESS_LABELS.pi, detected: true, binary: piBin || piDir, action: `would sync pi-extension -> v${version}` };
     }
-  } else {
-    results.push({ harness: 'Pi / Oh My Pi', detected: false, action: 'skipped (not installed)' });
+    if (piBin) runCliSafe(piBin, ['install', ROOT], opts.env);
+    return { id: 'pi', harness: HARNESS_LABELS.pi, detected: true, binary: piBin || piDir, action: `synced pi-extension -> v${version}` };
   }
+  return { id: 'pi', harness: HARNESS_LABELS.pi, detected: false, action: 'skipped (not installed)' };
+}
 
+function syncOpenCode(bins, home, version, opts) {
   const ocBin = bins.opencode || bins.kilo;
   const ocDir = path.join(home, '.config', 'opencode', 'plugins');
   if (ocBin || fs.existsSync(path.join(home, '.config', 'opencode'))) {
     if (opts.dryRun) {
-      results.push({ harness: 'OpenCode / Kilo', detected: true, binary: ocBin || ocDir, action: `would sync rainmaker.mjs -> v${version}` });
-    } else {
-      fs.mkdirSync(ocDir, { recursive: true });
-      fs.copyFileSync(path.join(ROOT, '.opencode', 'plugins', 'rainmaker.mjs'), path.join(ocDir, 'rainmaker.mjs'));
-      results.push({ harness: 'OpenCode / Kilo', detected: true, binary: ocBin || ocDir, action: `synced rainmaker.mjs -> v${version}` });
+      return { id: 'opencode', harness: HARNESS_LABELS.opencode, detected: true, binary: ocBin || ocDir, action: `would sync rainmaker.mjs -> v${version}` };
     }
-  } else {
-    results.push({ harness: 'OpenCode / Kilo', detected: false, action: 'skipped (not installed)' });
+    assertNoAncestorSymlinks(ocDir, 'opencode plugins dir');
+    const srcPlugin = path.join(ROOT, '.opencode', 'plugins', 'rainmaker.mjs');
+    const destPlugin = path.join(ocDir, 'rainmaker.mjs');
+    const content = readRegularFileBounded(srcPlugin, MAX_REGISTRY_BYTES, 'opencode plugin source');
+    writeAtomicNoFollow(destPlugin, content, {
+      label: 'opencode plugin',
+      mode: 0o644,
+      dirMode: 0o755,
+    });
+    return { id: 'opencode', harness: HARNESS_LABELS.opencode, detected: true, binary: ocBin || ocDir, action: `synced rainmaker.mjs -> v${version}` };
   }
+  return { id: 'opencode', harness: HARNESS_LABELS.opencode, detected: false, action: 'skipped (not installed)' };
+}
 
-  return results;
+function makeSkippedUnselectedResult(id) {
+  return {
+    id,
+    harness: HARNESS_LABELS[id] || id,
+    detected: false,
+    selected: false,
+    action: 'skipped (not selected)',
+  };
+}
+
+function runHarnessIsolated(id, fn) {
+  try {
+    return fn();
+  } catch (err) {
+    if (err && /Refusing symlink|Refused symlink/i.test(err.message)) {
+      throw err;
+    }
+    const msg = err && err.message ? err.message : 'unknown error';
+    return {
+      id,
+      harness: HARNESS_LABELS[id] || id,
+      detected: true,
+      status: 'error',
+      error: msg,
+      action: `error: ${msg}`,
+    };
+  }
 }
 
 function syncAllHarnesses(options = {}) {
   const env = options.env || process.env;
   const dryRun = Boolean(options.dryRun);
   const noPull = Boolean(options.noPull);
+  const pull = Boolean(options.pull) && !noPull;
   const home = getHomeDir(env);
 
-  const repoPull = maybePullRepo(ROOT, { env, dryRun, noPull });
+  const rawTargetHarnesses = options.harnesses !== undefined ? options.harnesses : options.harness;
+  const selectedHarnesses = rawTargetHarnesses !== undefined && rawTargetHarnesses !== null
+    ? parseHarnessList(rawTargetHarnesses, '--harness')
+    : null;
+  const selectedSet = selectedHarnesses ? new Set(selectedHarnesses) : null;
+  const isSelected = (id) => !selectedSet || selectedSet.has(id);
+
+  const repoPull = maybePullRepo(ROOT, { env, dryRun, pull, noPull });
   const version = readCurrentVersion();
   const commitSha = getLatestCommitSha();
 
   const bins = {
-    claude: findBinaryOnPath('claude', env),
-    codex: findBinaryOnPath('codex', env),
-    copilot: findBinaryOnPath('copilot', env),
-    grok: findBinaryOnPath('grok', env),
-    agy: findBinaryOnPath('agy', env),
-    gemini: findBinaryOnPath('gemini', env),
-    pi: findBinaryOnPath('pi', env),
-    omp: findBinaryOnPath('omp', env),
-    opencode: findBinaryOnPath('opencode', env),
-    kilo: findBinaryOnPath('kilo', env),
+    claude: isSelected('claude') ? findBinaryOnPath('claude', env) : null,
+    codex: isSelected('codex') ? findBinaryOnPath('codex', env) : null,
+    copilot: isSelected('copilot') ? findBinaryOnPath('copilot', env) : null,
+    grok: isSelected('grok') ? findBinaryOnPath('grok', env) : null,
+    agy: isSelected('antigravity') ? findBinaryOnPath('agy', env) : null,
+    gemini: isSelected('gemini') ? findBinaryOnPath('gemini', env) : null,
+    pi: isSelected('pi') ? findBinaryOnPath('pi', env) : null,
+    omp: isSelected('pi') ? findBinaryOnPath('omp', env) : null,
+    opencode: isSelected('opencode') ? findBinaryOnPath('opencode', env) : null,
+    kilo: isSelected('opencode') ? findBinaryOnPath('kilo', env) : null,
   };
 
   const antigravityMode = resolveAntigravityMode(options, env);
-  const opts = { env, dryRun, noPull, antigravityMode };
+  const opts = { env, dryRun, pull, noPull, antigravityMode };
   const results = [
-    syncClaudeCode(bins.claude, home, version, commitSha, opts),
-    syncCodex(bins.codex, home, version, opts),
-    syncGrok(bins.grok, home, version, commitSha, opts),
-    syncAntigravity(bins.agy, home, version, opts),
-    syncGeminiCli(bins.gemini, home, version, opts),
-    syncCopilotCli(bins.copilot, version, opts),
-    ...syncPiAndOpenCode(bins, home, version, opts),
-    syncCursorHarness({ rootDir: ROOT, pluginId: 'rainmaker', version, env, home, dryRun, syncItems: SYNC_ITEMS }),
+    isSelected('claude')
+      ? runHarnessIsolated('claude', () => syncClaudeCode(bins.claude, home, version, commitSha, opts))
+      : makeSkippedUnselectedResult('claude'),
+    isSelected('codex')
+      ? runHarnessIsolated('codex', () => syncCodex(bins.codex, home, version, opts))
+      : makeSkippedUnselectedResult('codex'),
+    isSelected('grok')
+      ? runHarnessIsolated('grok', () => syncGrok(bins.grok, home, version, commitSha, opts))
+      : makeSkippedUnselectedResult('grok'),
+    isSelected('antigravity')
+      ? runHarnessIsolated('antigravity', () => syncAntigravity(bins.agy, home, version, opts))
+      : makeSkippedUnselectedResult('antigravity'),
+    isSelected('gemini')
+      ? runHarnessIsolated('gemini', () => syncGeminiCli(bins.gemini, home, version, opts))
+      : makeSkippedUnselectedResult('gemini'),
+    isSelected('copilot')
+      ? runHarnessIsolated('copilot', () => syncCopilotCli(bins.copilot, version, opts))
+      : makeSkippedUnselectedResult('copilot'),
+    isSelected('pi')
+      ? runHarnessIsolated('pi', () => syncPi(bins, home, version, opts))
+      : makeSkippedUnselectedResult('pi'),
+    isSelected('opencode')
+      ? runHarnessIsolated('opencode', () => syncOpenCode(bins, home, version, opts))
+      : makeSkippedUnselectedResult('opencode'),
+    isSelected('cursor')
+      ? runHarnessIsolated('cursor', () => syncCursorHarness({ rootDir: ROOT, pluginId: 'rainmaker', version, env, home, dryRun, syncItems: SYNC_ITEMS }))
+      : makeSkippedUnselectedResult('cursor'),
   ];
 
   const tooling = persistToolingConfig({
@@ -1023,7 +1448,9 @@ function syncAllHarnesses(options = {}) {
     version,
     platform: `${process.platform} (${os.arch()})`,
     dryRun,
+    pull,
     noPull,
+    selectedHarnesses,
     antigravityMode,
     repoPull,
     results,
@@ -1043,12 +1470,16 @@ function formatSyncReport(report) {
   ];
   for (const r of report.results) {
     const icon = r.detected ? '✓' : '○';
-    const name = r.harness.padEnd(20, ' ');
+    const label = r.harness || HARNESS_LABELS[r.id] || r.id || 'Unknown';
+    const name = label.padEnd(20, ' ');
     lines.push(`  ${icon} ${name} : ${r.action}`);
   }
   lines.push('─'.repeat(86));
   const updatedCount = report.results.filter((r) => r.detected).length;
   lines.push(`  Harnesses updated : ${updatedCount} / ${report.results.length} compatible agent harnesses detected`);
+  if (Array.isArray(report.selectedHarnesses) && report.selectedHarnesses.length > 0) {
+    lines.push(`  Target harnesses  : ${report.selectedHarnesses.join(', ')}`);
+  }
   if (report.repoPull) {
     const pullSummary = report.repoPull.skipped
       ? `skipped (${report.repoPull.reason})`
@@ -1081,8 +1512,10 @@ if (require.main === module) {
       [
         'Usage: node scripts/install-all.js [options]',
         '  --dry-run                         Plan actions without writing files',
-        '  --no-pull                         Skip git pull before syncing',
+        '  --pull                            Pull origin/main (--ff-only) before syncing (opt-in)',
+        '  --no-pull                         Skip git pull before syncing (default)',
         '  --json                            Emit machine-readable JSON report',
+        `  --harness <id[,id...]>            Sync only selected harness(es) (${VALID_HARNESSES.join(', ')}; repeatable/CSV; alias: --harnesses)`,
         '  --sloptimize[=auto|enabled|disabled]  Configure SlopTimize (st) policy (default: auto)',
         '  --no-sloptimize                   Disable SlopTimize (st) integration',
         '  --graph-nav[=auto|enabled|disabled]   Configure RustyGraphify policy (default: auto)',
@@ -1096,13 +1529,21 @@ if (require.main === module) {
     process.exit(0);
   }
 
-  const report = syncAllHarnesses({
-    dryRun: opts.dryRun,
-    noPull: opts.noPull,
-    sloptimizeMode: opts.sloptimizeMode,
-    graphNavigationMode: opts.graphNavigationMode,
-    antigravityMode: opts.antigravityMode,
-  });
+  let report;
+  try {
+    report = syncAllHarnesses({
+      dryRun: opts.dryRun,
+      pull: opts.pull,
+      noPull: opts.noPull,
+      harnesses: opts.harnesses,
+      sloptimizeMode: opts.sloptimizeMode,
+      graphNavigationMode: opts.graphNavigationMode,
+      antigravityMode: opts.antigravityMode,
+    });
+  } catch (err) {
+    process.stderr.write(`${err.message}\n`);
+    process.exit(1);
+  }
   if (opts.json) {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } else {
@@ -1116,6 +1557,9 @@ module.exports = {
   SYNC_ITEMS,
   GROK_PLUGIN_ID_RE,
   VALID_TOOLING_MODES,
+  VALID_HARNESSES,
+  HARNESS_LABELS,
+  parseHarnessList,
   normalizeToolingMode,
   rainmakerConfigPath,
   resolveToolingOptions,

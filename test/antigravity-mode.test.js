@@ -152,6 +152,18 @@ test('Antigravity syncAllHarnesses round-trip (skills -> agents -> skills) and d
     assert.strictEqual(fs.existsSync(path.join(agyPluginDir, 'agents')), false);
     assert.strictEqual(fs.existsSync(path.join(agyPluginDir, 'agents.disabled', 'rainmaker.md')), true);
     assert.strictEqual(fs.existsSync(path.join(agyPluginDir, 'skills', 'rainmaker', 'SKILL.md')), true);
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(JSON.parse(fs.readFileSync(path.join(agyPluginDir, 'plugin.json'), 'utf8')), 'agents'),
+      false,
+      'installed plugin.json must strip dangling "agents" key in skills mode'
+    );
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(JSON.parse(fs.readFileSync(path.join(agyPluginDir, '.cursor-plugin', 'plugin.json'), 'utf8')), 'agents'),
+      false,
+      'installed .cursor-plugin/plugin.json must strip dangling "agents" key in skills mode'
+    );
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8')).agents, './agents');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(ROOT, '.cursor-plugin', 'plugin.json'), 'utf8')).agents, './agents');
 
     const mdAfterSkills = fs.readFileSync(geminiMdPath, 'utf8');
     assert.ok(mdAfterSkills.includes('Keep this intact.'));
@@ -170,6 +182,8 @@ test('Antigravity syncAllHarnesses round-trip (skills -> agents -> skills) and d
     assert.strictEqual(agentsReport.antigravityMode, 'agents');
     assert.strictEqual(fs.existsSync(path.join(agyPluginDir, 'agents', 'rainmaker.md')), true);
     assert.strictEqual(fs.existsSync(path.join(agyPluginDir, 'agents.disabled')), false);
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(agyPluginDir, 'plugin.json'), 'utf8')).agents, './agents');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(agyPluginDir, '.cursor-plugin', 'plugin.json'), 'utf8')).agents, './agents');
 
     const mdAfterAgents = fs.readFileSync(geminiMdPath, 'utf8');
     assert.ok(mdAfterAgents.includes('Keep this intact.'));
@@ -187,13 +201,59 @@ test('Antigravity syncAllHarnesses round-trip (skills -> agents -> skills) and d
     assert.strictEqual(backToSkills.antigravityMode, 'skills');
     assert.strictEqual(fs.existsSync(path.join(agyPluginDir, 'agents')), false);
     assert.strictEqual(fs.existsSync(path.join(agyPluginDir, 'agents.disabled', 'rainmaker.md')), true);
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(JSON.parse(fs.readFileSync(path.join(agyPluginDir, 'plugin.json'), 'utf8')), 'agents'),
+      false
+    );
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(JSON.parse(fs.readFileSync(path.join(agyPluginDir, '.cursor-plugin', 'plugin.json'), 'utf8')), 'agents'),
+      false
+    );
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8')).agents, './agents');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(ROOT, '.cursor-plugin', 'plugin.json'), 'utf8')).agents, './agents');
     const mdBack = fs.readFileSync(geminiMdPath, 'utf8');
     assert.ok(mdBack.includes(RULE_START));
     assert.ok(mdBack.includes('Keep this intact.'));
     assert.ok(mdBack.includes('Do not touch.'));
 
-    // Repo source agents/rainmaker.md must remain intact
+    // Repo source agents/rainmaker.md and manifests must remain intact
     assert.strictEqual(fs.existsSync(path.join(ROOT, 'agents', 'rainmaker.md')), true);
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8')).agents, './agents');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(ROOT, '.cursor-plugin', 'plugin.json'), 'utf8')).agents, './agents');
+  });
+});
+
+test('applyAntigravityPluginMode strips and restores "agents" in installed plugin manifests directly', () => {
+  withTempDir((tmpDir) => {
+    const pluginDir = path.join(tmpDir, 'rainmaker');
+    fs.mkdirSync(path.join(pluginDir, 'agents'), { recursive: true });
+    fs.mkdirSync(path.join(pluginDir, '.cursor-plugin'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'agents', 'rainmaker.md'), '# agent\n', 'utf8');
+    fs.copyFileSync(path.join(ROOT, 'plugin.json'), path.join(pluginDir, 'plugin.json'));
+    fs.copyFileSync(path.join(ROOT, '.cursor-plugin', 'plugin.json'), path.join(pluginDir, '.cursor-plugin', 'plugin.json'));
+
+    const toSkills = applyAntigravityPluginMode(pluginDir, 'skills');
+    assert.strictEqual(toSkills.changed, true);
+    assert.strictEqual(fs.existsSync(path.join(pluginDir, 'agents')), false);
+    assert.strictEqual(fs.existsSync(path.join(pluginDir, 'agents.disabled', 'rainmaker.md')), true);
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8')), 'agents'),
+      false
+    );
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(JSON.parse(fs.readFileSync(path.join(pluginDir, '.cursor-plugin', 'plugin.json'), 'utf8')), 'agents'),
+      false
+    );
+
+    const toAgents = applyAntigravityPluginMode(pluginDir, 'agents');
+    assert.strictEqual(toAgents.changed, true);
+    assert.strictEqual(fs.existsSync(path.join(pluginDir, 'agents', 'rainmaker.md')), true);
+    assert.strictEqual(fs.existsSync(path.join(pluginDir, 'agents.disabled')), false);
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8')).agents, './agents');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(pluginDir, '.cursor-plugin', 'plugin.json'), 'utf8')).agents, './agents');
+
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8')).agents, './agents');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(ROOT, '.cursor-plugin', 'plugin.json'), 'utf8')).agents, './agents');
   });
 });
 
@@ -215,6 +275,20 @@ test('Antigravity mode fails closed on symlinked agents, agents.disabled, plugin
     fs.mkdirSync(pluginB, { recursive: true });
     fs.symlinkSync(decoyDir, path.join(pluginB, 'agents.disabled'), 'dir');
     assert.throws(() => applyAntigravityPluginMode(pluginB, 'agents'), /Refusing symlinked/);
+
+    // Nested symlink inside agents/
+    const pluginNestedAgents = path.join(tmpDir, 'plugin-nested-agents');
+    fs.mkdirSync(path.join(pluginNestedAgents, 'agents', 'sub'), { recursive: true });
+    fs.symlinkSync(decoyFile, path.join(pluginNestedAgents, 'agents', 'sub', 'evil.md'), 'file');
+    assert.throws(() => applyAntigravityPluginMode(pluginNestedAgents, 'skills'), /Refusing symlinked nested entry/);
+    assert.strictEqual(fs.readFileSync(decoyFile, 'utf8'), 'decoy\n');
+
+    // Nested symlink inside agents.disabled/
+    const pluginNestedDisabled = path.join(tmpDir, 'plugin-nested-disabled');
+    fs.mkdirSync(path.join(pluginNestedDisabled, 'agents.disabled', 'sub'), { recursive: true });
+    fs.symlinkSync(decoyFile, path.join(pluginNestedDisabled, 'agents.disabled', 'sub', 'evil.md'), 'file');
+    assert.throws(() => applyAntigravityPluginMode(pluginNestedDisabled, 'agents'), /Refusing symlinked nested entry/);
+    assert.strictEqual(fs.readFileSync(decoyFile, 'utf8'), 'decoy\n');
 
     // Symlinked pluginDir itself
     const pluginLink = path.join(tmpDir, 'plugin-link');
@@ -249,6 +323,22 @@ test('Antigravity mode fails closed on symlinked agents, agents.disabled, plugin
         env: { ...process.env, HOME: homeSyncBad, USERPROFILE: homeSyncBad, CREW_CONFIG_DIR: path.join(tmpDir, 'crew'), PATH: syncBinDir },
       }),
       /Refusing symlinked/
+    );
+
+    // Nested symlink inside agents.disabled during syncAllHarnesses
+    const homeSyncNestedBad = path.join(tmpDir, 'home-sync-nested-bad');
+    const nestedBinDir = path.join(homeSyncNestedBad, 'bin');
+    makeStubBinary(nestedBinDir, 'agy');
+    const nestedPluginDir = path.join(homeSyncNestedBad, '.gemini', 'config', 'plugins', 'rainmaker');
+    fs.mkdirSync(path.join(nestedPluginDir, 'agents.disabled', 'nested'), { recursive: true });
+    fs.symlinkSync(decoyFile, path.join(nestedPluginDir, 'agents.disabled', 'nested', 'evil.md'), 'file');
+    assert.throws(
+      () => installer.syncAllHarnesses({
+        dryRun: false,
+        noPull: true,
+        env: { ...process.env, HOME: homeSyncNestedBad, USERPROFILE: homeSyncNestedBad, CREW_CONFIG_DIR: path.join(tmpDir, 'crew'), PATH: nestedBinDir },
+      }),
+      /Refusing symlinked nested entry/
     );
   });
 });

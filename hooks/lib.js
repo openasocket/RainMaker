@@ -6,6 +6,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createHash } = require('crypto');
+const {
+  readRegularFileBounded,
+  readPlainJsonObjectBounded,
+  writeAtomicNoFollow,
+  isPlainObject,
+} = require('../lib/fs-safe');
+
+const SAFE_PATHEXT = new Set(['.exe', '.cmd', '.bat', '.com']);
 
 const LEVELS = ['lite', 'full', 'paranoid'];
 const DEFAULT_LEVEL = 'full';
@@ -69,11 +77,7 @@ function rainmakerConfigPath(env = process.env) {
 
 function readRegularJsonBounded(filePath, maxBytes = MAX_TOOLING_JSON_BYTES) {
   try {
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > maxBytes) return null;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return parsed;
+    return readPlainJsonObjectBounded(filePath, maxBytes, 'config JSON');
   } catch {
     return null;
   }
@@ -101,7 +105,9 @@ function findExecutableOnPath(binaryName, env = process.env) {
   const dirs = rawPath.split(path.delimiter).filter(Boolean);
   const isWin = process.platform === 'win32';
   const exts = isWin
-    ? (safeEnv.PATHEXT ? safeEnv.PATHEXT.split(';').filter(Boolean) : ['.exe', '.cmd', '.bat', '.com'])
+    ? (safeEnv.PATHEXT
+        ? safeEnv.PATHEXT.split(';').map((e) => e.trim().toLowerCase()).filter((e) => SAFE_PATHEXT.has(e))
+        : ['.exe', '.cmd', '.bat', '.com'])
     : [''];
 
   for (const dir of dirs) {
@@ -284,43 +290,27 @@ function formatToolingContext(cwd = process.cwd(), env = process.env) {
 }
 
 function writeAtomic(filePath, content, options = {}) {
-  const dir = path.dirname(filePath);
-  const dirMode = options && options.dirMode !== undefined ? options.dirMode : 0o700;
-  fs.mkdirSync(dir, { recursive: true, mode: dirMode });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  const writeOpts = { encoding: 'utf8' };
-  if (options && options.encoding !== undefined) writeOpts.encoding = options.encoding;
-  if (options && options.mode !== undefined) writeOpts.mode = options.mode;
-  try {
-    fs.writeFileSync(tmp, content, writeOpts);
-    fs.renameSync(tmp, filePath);
-  } catch (err) {
-    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore cleanup error */ }
-    throw err;
-  }
+  writeAtomicNoFollow(filePath, content, {
+    label: (options && options.label) || 'file',
+    mode: options && options.mode !== undefined ? options.mode : 0o600,
+    dirMode: options && options.dirMode !== undefined ? options.dirMode : 0o700,
+    stopDir: options && options.stopDir !== undefined ? options.stopDir : null,
+  });
 }
 
 // RAINMAKER_LEVEL beats the config file; anything unreadable falls back to full.
 function defaultLevel(env = process.env) {
   const fromEnv = normalizeLevel(env.RAINMAKER_LEVEL);
   if (fromEnv) return fromEnv;
-  try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(configBase(env), 'rainmaker', 'config.json'), 'utf8'));
-    return normalizeLevel(cfg.defaultLevel) || DEFAULT_LEVEL;
-  } catch {
-    return DEFAULT_LEVEL;
-  }
+  const cfg = readRegularJsonBounded(rainmakerConfigPath(env), MAX_TOOLING_JSON_BYTES);
+  return (cfg && normalizeLevel(cfg.defaultLevel)) || DEFAULT_LEVEL;
 }
 
 function defaultPersona(env = process.env) {
   const fromEnv = normalizePersona(env.RAINMAKER_PERSONA);
   if (fromEnv) return fromEnv;
-  try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(configBase(env), 'rainmaker', 'config.json'), 'utf8'));
-    return normalizePersona(cfg.persona) || DEFAULT_PERSONA;
-  } catch {
-    return DEFAULT_PERSONA;
-  }
+  const cfg = readRegularJsonBounded(rainmakerConfigPath(env), MAX_TOOLING_JSON_BYTES);
+  return (cfg && normalizePersona(cfg.persona)) || DEFAULT_PERSONA;
 }
 
 // One file per session, so parallel agents in the same project (Maestro, worktrees)
@@ -340,7 +330,7 @@ function readLevel(sessionId, env = process.env) {
   const file = statePath(sessionId, env);
   if (file) {
     try {
-      const v = normalizeLevel(fs.readFileSync(file, 'utf8'));
+      const v = normalizeLevel(readRegularFileBounded(file, 64, 'session level'));
       if (v) return v;
     } catch { /* no state yet */ }
   }
@@ -366,16 +356,16 @@ function guardStatsPath(env = process.env) {
 function recordGuardBlock(sessionId, kind, cwd = process.cwd(), env = process.env) {
   try {
     const file = guardStatsPath(env);
-    let data = { total: 0, sessions: {}, projects: {} };
-    try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* fresh */ }
-    if (!data || typeof data !== 'object') data = { total: 0, sessions: {}, projects: {} };
-    if (!data.sessions || typeof data.sessions !== 'object') data.sessions = {};
-    if (!data.projects || typeof data.projects !== 'object') data.projects = {};
+    let data = readRegularJsonBounded(file, MAX_TOOLING_JSON_BYTES);
+    if (!isPlainObject(data)) data = { total: 0, sessions: {}, projects: {} };
+    if (!isPlainObject(data.sessions)) data.sessions = {};
+    if (!isPlainObject(data.projects)) data.projects = {};
     data.total = (Number(data.total) || 0) + 1;
     const sid = String(sessionId || 'default');
     const proj = path.basename(path.resolve(cwd || process.cwd())) || 'default';
     data.sessions[sid] = (Number(data.sessions[sid]) || 0) + 1;
-    if (!data.projects[proj]) data.projects[proj] = { blocks: 0, byKind: {} };
+    if (!isPlainObject(data.projects[proj])) data.projects[proj] = { blocks: 0, byKind: {} };
+    if (!isPlainObject(data.projects[proj].byKind)) data.projects[proj].byKind = {};
     data.projects[proj].blocks = (Number(data.projects[proj].blocks) || 0) + 1;
     data.projects[proj].byKind[kind] = (Number(data.projects[proj].byKind[kind]) || 0) + 1;
     writeAtomic(file, JSON.stringify(data), { mode: 0o600 });
@@ -383,11 +373,15 @@ function recordGuardBlock(sessionId, kind, cwd = process.cwd(), env = process.en
 }
 
 function readGuardStats(env = process.env) {
-  try {
-    return JSON.parse(fs.readFileSync(guardStatsPath(env), 'utf8'));
-  } catch {
+  const parsed = readRegularJsonBounded(guardStatsPath(env), MAX_TOOLING_JSON_BYTES);
+  if (!isPlainObject(parsed)) {
     return { total: 0, sessions: {}, projects: {} };
   }
+  return {
+    total: Number(parsed.total) || 0,
+    sessions: isPlainObject(parsed.sessions) ? parsed.sessions : {},
+    projects: isPlainObject(parsed.projects) ? parsed.projects : {},
+  };
 }
 
 // Hooks get one JSON object on stdin. Never hang the session on a stuck pipe or unbounded payload.
@@ -400,7 +394,12 @@ function readInput(timeoutMs = 1000) {
     const finish = () => {
       if (done) return;
       done = true;
-      try { resolve(JSON.parse(raw.replace(/^\uFEFF/, '') || '{}')); } catch { resolve({}); }
+      try {
+        const parsed = JSON.parse(raw.replace(/^\uFEFF/, '') || '{}');
+        resolve(isPlainObject(parsed) ? parsed : {});
+      } catch {
+        resolve({});
+      }
     };
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', (c) => {

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "rainmaker",
   "handle": "RainMaker",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "kind": "universal",
   "squad": "build",
   "pipelinePriority": 20,
@@ -35,5 +35,11 @@
   ],
   "memoryNamespace": "memory/agents/rainmaker",
   "enclaveAware": true,
-  "installerScript": "scripts/install-all.js"
+  "installerScript": "scripts/install-all.js",
+  "installerTargets": {
+    "schemaVersion": 1,
+    "flag": "--harness",
+    "format": "csv",
+    "harnesses": ["claude", "codex", "copilot", "grok", "antigravity", "gemini", "pi", "opencode", "cursor"]
+  }
 }
