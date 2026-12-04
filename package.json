@@ -13,7 +13,7 @@
     "rainmaker-sync": "./scripts/install-all.js"
   },
   "scripts": {
-    "test": "node --test test",
+    "test": "node -e \"const fs=require('fs'),cp=require('child_process'),p=require('path');const r=cp.spawnSync(process.execPath,['--test',...fs.readdirSync('test').filter(f=>f.endsWith('.test.js')).sort().map(f=>p.join('test',f))],{stdio:'inherit'});process.exit(r.status===null?1:r.status);\"",
     "sync": "node scripts/install-all.js",
     "install:all": "node scripts/install-all.js"
   },
