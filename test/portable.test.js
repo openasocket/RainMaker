@@ -52,6 +52,7 @@ test('target repository layout matches SPEC.md', () => {
     'README.md',
     'SPEC.md',
     'CREW_PROTOCOL.md',
+    'INSTALL.md',
     'crew-persona.json',
     '.crew/universe-links.json',
     '.crew/sparks.example.yaml',
@@ -212,6 +213,7 @@ test('shared description pitch across manifests, README, and zero local paths', 
     'README.md',
     'SPEC.md',
     'CREW_PROTOCOL.md',
+    'INSTALL.md',
     'agents/rainmaker.md',
     'skills/rainmaker/SKILL.md',
     'skills/rainmaker-market/SKILL.md',
@@ -322,6 +324,12 @@ test('crew-persona.json matches §4.5 locked canon and .crew/sparks.example.yaml
   assert.strictEqual(persona.memoryNamespace, 'memory/agents/rainmaker');
   assert.strictEqual(persona.enclaveAware, true);
   assert.strictEqual(persona.installerScript, 'scripts/install-all.js');
+  assert.deepStrictEqual(persona.installerTargets, {
+    schemaVersion: 1,
+    flag: '--harness',
+    format: 'csv',
+    harnesses: ['claude', 'codex', 'copilot', 'grok', 'antigravity', 'gemini', 'pi', 'opencode', 'cursor'],
+  });
 
   assert.strictEqual(findSensitiveIssue(rawPersona), null, 'crew-persona.json must contain zero sensitive data');
   assert.strictEqual(findSecret(rawPersona, 'paranoid'), null, 'crew-persona.json must contain zero secrets');
@@ -362,7 +370,8 @@ test('zero retired automation branding anywhere in tracked files', () => {
     .filter(Boolean);
   assert.ok(tracked.length > 20, 'git ls-files must return tracked repository files');
 
-  for (const rel of tracked) {
+  const filesToScan = [...new Set([...tracked, 'INSTALL.md'])];
+  for (const rel of filesToScan) {
     if (binaryExtRe.test(rel)) continue;
     const abs = p(rel);
     if (!fs.existsSync(abs)) continue;

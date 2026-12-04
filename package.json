@@ -1,6 +1,6 @@
 {
   "name": "rainmaker",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "description": "The smallest scope that delivers measurable user and business value, cuts 80% of speculative ceremony, and holds engineering spend accountable to verified outcomes.",
   "license": "MIT",
@@ -16,5 +16,37 @@
     "test": "node --test test/*.test.js",
     "sync": "node scripts/install-all.js",
     "install:all": "node scripts/install-all.js"
-  }
+  },
+  "files": [
+    "AGENTS.md",
+    "CREW_PROTOCOL.md",
+    "INSTALL.md",
+    "LICENSE",
+    "README.md",
+    "SPEC.md",
+    "crew-persona.json",
+    "gemini-extension.json",
+    "plugin.json",
+    ".claude-plugin/",
+    ".codex-plugin/",
+    ".crew/sparks.example.yaml",
+    ".crew/universe-links.json",
+    ".cursor-plugin/",
+    ".github/copilot-instructions.md",
+    ".github/plugin/",
+    ".grok-plugin/",
+    ".opencode/",
+    "agents/",
+    "assets/*.svg",
+    "hooks/",
+    "lib/",
+    "pi-extension/",
+    "rules/",
+    "scripts/antigravity-mode.js",
+    "scripts/codex-config.js",
+    "scripts/cursor-sync.js",
+    "scripts/install-all.js",
+    "skills/",
+    "templates/"
+  ]
 }

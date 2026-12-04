@@ -1058,7 +1058,11 @@ test('§4.5 atomic drop-in presence registration in scripts/install-all.js (real
 
   const writtenPath = path.join(personasDir, 'rainmaker.json');
   assert.strictEqual(fs.existsSync(writtenPath), true);
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(writtenPath, 'utf8')), manifest);
+  const writtenDescriptor = JSON.parse(fs.readFileSync(writtenPath, 'utf8'));
+  assert.strictEqual('installerTargets' in writtenDescriptor, false, 'drop-in persona descriptor must strip installerTargets for Rust strict serde');
+  const expectedDropIn = { ...manifest };
+  delete expectedDropIn.installerTargets;
+  assert.deepStrictEqual(writtenDescriptor, expectedDropIn);
   assert.strictEqual(fs.readFileSync(siblingPath, 'utf8'), siblingPayload, 'installer must never overwrite sibling persona descriptors');
   assert.strictEqual(fs.readdirSync(personasDir).filter((f) => f.endsWith('.tmp')).length, 0, 'zero leftover .tmp files');
 

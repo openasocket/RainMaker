@@ -10,6 +10,8 @@ Palettes (--palette 1|2|3, default 1):
   3: Electric Cobalt & Amethyst Slate (Obsidian Navy #0A101F, Cobalt #3B82F6, Amethyst #A855F7, Rose #FB7185)
 """
 
+from __future__ import annotations
+
 import argparse
 import base64
 import io
@@ -17,8 +19,24 @@ import math
 import os
 import shutil
 import subprocess
+import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+from typing import TYPE_CHECKING
+from xml.sax.saxutils import escape as xml_escape
+
+if TYPE_CHECKING:
+    from PIL import Image, ImageDraw, ImageFont
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError as exc:
+    Image = None  # type: ignore[assignment]
+    ImageDraw = None  # type: ignore[assignment]
+    ImageFont = None  # type: ignore[assignment]
+    _PIL_IMPORT_ERROR = exc
+else:
+    _PIL_IMPORT_ERROR = None
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
@@ -85,24 +103,94 @@ PALETTES = {
 }
 
 
-def load_mono_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
-    candidates = [
+def _require_pillow() -> None:
+    """Raise a clear RuntimeError when Pillow is missing."""
+    if Image is None or ImageDraw is None or ImageFont is None:
+        raise RuntimeError(
+            "Pillow (PIL) is required to build RainMaker image assets. "
+            "Install it with: python3 -m pip install pillow"
+        ) from _PIL_IMPORT_ERROR
+
+
+def escape_xml_text(value: str) -> str:
+    """Escape XML text node characters (&, <, >)."""
+    return xml_escape(str(value))
+
+
+def escape_xml_attr(value: str) -> str:
+    """Escape XML attribute characters (&, <, >, ", ')."""
+    return xml_escape(str(value), {'"': "&quot;", "'": "&apos;"})
+
+
+def format_xml_comment(text: str) -> str:
+    """Format an XML comment after rejecting illegal '--' and trailing '-'."""
+    text_str = str(text)
+    if "--" in text_str or text_str.endswith("-"):
+        raise ValueError("XML comments must not contain '--' or end with '-'")
+    return f"<!-- {text_str} -->"
+
+
+def get_mono_font_candidates(bold: bool = False) -> list[str]:
+    """Return cross-platform monospace font file candidates (macOS, Linux, Windows)."""
+    macos = [
         "/System/Library/Fonts/SFNSMono.ttf",
         "/System/Library/Fonts/Menlo.ttc",
         "/System/Library/Fonts/Monaco.ttf",
         "/Library/Fonts/Courier New Bold.ttf" if bold else "/Library/Fonts/Courier New.ttf",
-        "/System/Library/Fonts/Supplemental/Courier New Bold.ttf" if bold else "/System/Library/Fonts/Supplemental/Courier New.ttf",
+        (
+            "/System/Library/Fonts/Supplemental/Courier New Bold.ttf"
+            if bold
+            else "/System/Library/Fonts/Supplemental/Courier New.ttf"
+        ),
     ]
-    for c in candidates:
+    linux = (
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        ]
+        if bold
+        else [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        ]
+    )
+    windows = (
+        [
+            "C:\\Windows\\Fonts\\consolab.ttf",
+            "C:\\Windows\\Fonts\\consola.ttf",
+            "C:\\Windows\\Fonts\\courbd.ttf",
+            "C:\\Windows\\Fonts\\cour.ttf",
+        ]
+        if bold
+        else [
+            "C:\\Windows\\Fonts\\consola.ttf",
+            "C:\\Windows\\Fonts\\cour.ttf",
+        ]
+    )
+    return macos + linux + windows
+
+
+def load_mono_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
+    _require_pillow()
+    for c in get_mono_font_candidates(bold=bold):
         if os.path.exists(c):
             try:
                 idx = 1 if (bold and c.endswith(".ttc")) else 0
                 return ImageFont.truetype(c, size=size, index=idx)
-            except Exception:
-                try:
-                    return ImageFont.truetype(c, size=size)
-                except Exception:
-                    continue
+            except OSError as exc:
+                if bold and c.endswith(".ttc"):
+                    try:
+                        return ImageFont.truetype(c, size=size)
+                    except OSError as fallback_exc:
+                        print(f"Warning: failed to load font '{c}': {fallback_exc}", file=sys.stderr)
+                else:
+                    print(f"Warning: failed to load font '{c}': {exc}", file=sys.stderr)
+            except Exception as exc:
+                print(f"Warning: unexpected error loading font '{c}': {exc}", file=sys.stderr)
     return ImageFont.load_default()
 
 
@@ -129,17 +217,24 @@ def png_to_data_uri(img: Image.Image) -> str:
 
 
 def wrap_svg_with_png(png_img: Image.Image, width: int, height: int, title: str, aria: str) -> str:
-    uri = png_to_data_uri(png_img)
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" role="img" aria-label="{aria}">\n'
-        f'  <title>{title}</title>\n'
-        f'  <image href="{uri}" x="0" y="0" width="{width}" height="{height}"/>\n'
+    uri = escape_xml_attr(png_to_data_uri(png_img))
+    safe_title = escape_xml_text(title)
+    safe_aria = escape_xml_attr(aria)
+    safe_width = escape_xml_attr(width)
+    safe_height = escape_xml_attr(height)
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{safe_width}" height="{safe_height}" '
+        f'viewBox="0 0 {safe_width} {safe_height}" role="img" aria-label="{safe_aria}">\n'
+        f'  <title>{safe_title}</title>\n'
+        f'  <image href="{uri}" x="0" y="0" width="{safe_width}" height="{safe_height}"/>\n'
         f'</svg>\n'
     )
+    ET.fromstring(svg)
+    return svg
 
 
 def build_badge_png(sticker_img: Image.Image, palette_id: int = 1) -> Image.Image:
+    _require_pillow()
     pal = PALETTES[palette_id]
     W, H = 912, 56
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -185,6 +280,7 @@ def build_badge_png(sticker_img: Image.Image, palette_id: int = 1) -> Image.Imag
 
 
 def build_seal_png(sticker_img: Image.Image, palette_id: int = 1) -> Image.Image:
+    _require_pillow()
     pal = PALETTES[palette_id]
     W, H = 660, 316
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -245,6 +341,7 @@ def build_seal_png(sticker_img: Image.Image, palette_id: int = 1) -> Image.Image
 
 
 def build_app_icon(sticker_dark: Image.Image, palette_id: int = 1, size: int = 1024) -> Image.Image:
+    _require_pillow()
     pal = PALETTES[palette_id]
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -264,7 +361,27 @@ def build_app_icon(sticker_dark: Image.Image, palette_id: int = 1, size: int = 1
     return img
 
 
+def run_iconutil(iconset_dir: Path, icns_path: Path) -> bool:
+    """Invoke macOS iconutil when available, logging a warning on failure."""
+    if sys.platform != "darwin":
+        return False
+    iconutil_bin = "/usr/bin/iconutil" if os.path.exists("/usr/bin/iconutil") else shutil.which("iconutil")
+    if not iconutil_bin:
+        return False
+    try:
+        subprocess.run(
+            [iconutil_bin, "-c", "icns", str(iconset_dir), "-o", str(icns_path)],
+            check=True,
+            capture_output=True,
+        )
+        return True
+    except (subprocess.CalledProcessError, OSError) as exc:
+        print(f"Warning: iconutil failed to build rainmaker.icns: {exc}", file=sys.stderr)
+        return False
+
+
 def export_icon_suite(master_icon: Image.Image, out_dir: Path, root_favicon_path: Path):
+    _require_pillow()
     out_dir.mkdir(parents=True, exist_ok=True)
     sizes = [16, 32, 48, 64, 128, 180, 192, 256, 512, 1024]
     resized = {s: master_icon.resize((s, s), Image.Resampling.LANCZOS) for s in sizes}
@@ -296,18 +413,12 @@ def export_icon_suite(master_icon: Image.Image, out_dir: Path, root_favicon_path
     }
     for fname, sz in icns_map.items():
         resized[sz].save(iconset_dir / fname)
-    try:
-        subprocess.run(
-            ["/usr/bin/iconutil", "-c", "icns", str(iconset_dir), "-o", str(out_dir / "rainmaker.icns")],
-            check=True,
-            capture_output=True,
-        )
-    except Exception:
-        pass
+    run_iconutil(iconset_dir, out_dir / "rainmaker.icns")
     shutil.rmtree(iconset_dir, ignore_errors=True)
 
 
 def build_palette_preview_sheet(c_sticker: Image.Image) -> Image.Image:
+    _require_pillow()
     W, H = 1420, 1040
     sheet = Image.new("RGBA", (W, H), (9, 11, 18, 255))
     draw = ImageDraw.Draw(sheet)
@@ -340,6 +451,7 @@ def main():
     parser.add_argument("--preview-sheet", action="store_true")
     args = parser.parse_args()
 
+    _require_pillow()
     c_sticker = Image.open(ASSETS / "valentina-dark.png").convert("RGBA")
     a_sticker = Image.open(ASSETS / "valentino-dark.png").convert("RGBA")
 
