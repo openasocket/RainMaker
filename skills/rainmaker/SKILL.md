@@ -1,7 +1,7 @@
 ---
 name: rainmaker
 description: "Value Val (/rainmaker): cut 80% speculative scope, prioritize by ROI, lock .rainmaker.json cutlines, and enforce verified outcomes."
-argument-hint: "[lite|full|paranoid|off|persona valentino|valentina|outcome <text>|cutline <text>|triage|roi|crew|share on|off]"
+argument-hint: "[on|off|status|lite|full|paranoid|persona valentino|valentina|northstar <text>|outcome <text>|cutline <text>|budget <usd>|triage|spec [id]|deliver <id> <proof>|memory [op]|roi|crew|share on|off|<prompt>]"
 disable-model-invocation: true
 ---
 
