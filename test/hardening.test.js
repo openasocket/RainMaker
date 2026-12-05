@@ -59,10 +59,15 @@ function runPythonScript(script) {
   throw new Error(`Python interpreter not found (${candidates.join(', ')}): ${lastRes && lastRes.error && lastRes.error.message}`);
 }
 
-function runGit(cwd, args) {
-  const res = spawnSync('git', ['-C', cwd, ...args], {
+function runGit(cwd, args, extraEnv = null) {
+  const res = spawnSync('git', ['-C', cwd, '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], {
     encoding: 'utf8',
     timeout: 10000,
+    env: {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: '0',
+      ...(extraEnv || {}),
+    },
   });
   assert.strictEqual(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
   return String(res.stdout || '').trim();
@@ -601,6 +606,19 @@ test('Class 7: maybePullRepo opt-in guards on real git repos and POSIX X_OK exec
     fs.writeFileSync(path.join(repoNonMain, 'README.md'), 'hi\n', 'utf8');
     runGit(repoNonMain, ['add', 'README.md']);
     runGit(repoNonMain, ['commit', '-m', 'init']);
+
+    // 7b-gpg. Ephemeral test commits must bypass global commit.gpgsign=true without hanging
+    const fakeGlobalGitConfig = path.join(tmp, 'fake-global.gitconfig');
+    fs.writeFileSync(
+      fakeGlobalGitConfig,
+      '[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /nonexistent/gpg-must-not-be-invoked\n',
+      'utf8'
+    );
+    runGit(
+      repoNonMain,
+      ['commit', '--allow-empty', '-m', 'unsigned-even-with-global-gpgsign'],
+      { GIT_CONFIG_GLOBAL: fakeGlobalGitConfig }
+    );
 
     const nonMainRes = installer.maybePullRepo(repoNonMain, { pull: true, env: process.env });
     assert.strictEqual(nonMainRes.attempted, false);

@@ -34,10 +34,34 @@ test('hook file split and host adapter manifests', () => {
     assert.strictEqual('hooks' in readJson(manifest), false, `${manifest} must not have a hooks key`);
   }
 
+  const pkgVersion = readJson('package.json').version;
   const rootPlugin = readJson('plugin.json');
-  assert.strictEqual(rootPlugin.version, readJson('package.json').version);
+  assert.strictEqual(rootPlugin.version, pkgVersion);
   assert.strictEqual(rootPlugin.skills, './skills');
   assert.strictEqual(rootPlugin.agents, './agents');
+
+  for (const versionedManifest of [
+    'crew-persona.json',
+    'gemini-extension.json',
+    '.claude-plugin/plugin.json',
+    '.codex-plugin/plugin.json',
+    '.cursor-plugin/plugin.json',
+    '.github/plugin/plugin.json',
+  ]) {
+    assert.strictEqual(readJson(versionedManifest).version, pkgVersion, `${versionedManifest} version must match package.json`);
+  }
+  assert.strictEqual(
+    readJson('.cursor-plugin/marketplace.json').metadata.version,
+    pkgVersion,
+    '.cursor-plugin/marketplace.json metadata.version must match package.json'
+  );
+  const readmeText = readText('README.md');
+  assert.ok(readmeText.includes(`version-v${pkgVersion}%20%C2%B7%20MIT`), 'README.md version badge URL must match package.json');
+  assert.ok(readmeText.includes(`alt="v${pkgVersion} · MIT"`), 'README.md version badge alt text must match package.json');
+  assert.ok(
+    readText('scripts/install-all.js').includes(`return '${pkgVersion}';`),
+    'scripts/install-all.js fallback version must match package.json'
+  );
 
   const grokMarketplace = readJson('.grok-plugin/marketplace.json');
   assert.strictEqual(grokMarketplace.plugins[0].source, './');
@@ -148,9 +172,25 @@ test('core ruleset parity, line limits, required sentences, and forbidden terms'
     assert.ok(agents.includes(line), `AGENTS.md missing: ${line}`);
   }
 
-  const descMatch = skillRaw.match(/^description:\s*"(.*)"/m);
-  assert.ok(descMatch, 'skills/rainmaker/SKILL.md missing quoted description');
-  assert.ok(Buffer.byteLength(descMatch[1], 'utf8') <= 140, 'skills/rainmaker/SKILL.md description must be <= 140 UTF-8 bytes');
+  for (const skillName of [
+    'rainmaker',
+    'rainmaker-market',
+    'rainmaker-triage',
+    'rainmaker-spec',
+    'rainmaker-roi',
+    'rainmaker-memory',
+  ]) {
+    const skText = readText(`skills/${skillName}/SKILL.md`);
+    const m = skText.match(/^description:\s*"(.*)"/m);
+    assert.ok(m, `skills/${skillName}/SKILL.md missing quoted description`);
+    assert.ok(Buffer.byteLength(m[1], 'utf8') <= 140, `skills/${skillName}/SKILL.md description must be <= 140 UTF-8 bytes`);
+    const openaiYaml = readText(`skills/${skillName}/agents/openai.yaml`);
+    assert.match(
+      openaiYaml,
+      /^\s*allow_implicit_invocation:\s*false\b/m,
+      `skills/${skillName}/agents/openai.yaml must set allow_implicit_invocation: false`
+    );
+  }
 
   const commitReleaseNeedles = [
     'Crew: RainMaker <https://thecrewis.here/rainmaker>',

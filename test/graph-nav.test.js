@@ -470,17 +470,26 @@ test('zero eager full-guide prompt bloat and zero hardcoded local paths in commi
   }
 });
 
-test('.gitignore protects /rustygraphify-out/ and /.sloptimize/', () => {
+test('.gitignore protects /rustygraphify-out/, /.sloptimize/, and .crew/flashmob/', () => {
   assert.strictEqual(fs.existsSync(p('.gitignore')), true, '.gitignore must exist at repo root');
   const gitignore = readText('.gitignore');
   assert.match(gitignore, /^\/rustygraphify-out\/?$/m, '.gitignore must protect /rustygraphify-out/');
   assert.match(gitignore, /^\/\.sloptimize\/?$/m, '.gitignore must protect /.sloptimize/');
+  assert.match(gitignore, /^\.crew\/flashmob\/?$/m, '.gitignore must protect .crew/flashmob/');
 
-  const ignored = execFileSync('git', ['check-ignore', '--no-index', 'rustygraphify-out/graph.json', '.sloptimize/state.json'], {
-    cwd: ROOT,
-    encoding: 'utf8',
-  })
+  const ignored = execFileSync(
+    'git',
+    ['check-ignore', '--no-index', 'rustygraphify-out/graph.json', '.sloptimize/state.json', '.crew/flashmob/audit/board.md'],
+    {
+      cwd: ROOT,
+      encoding: 'utf8',
+    }
+  )
     .trim()
     .split(/\r?\n/);
-  assert.deepStrictEqual(ignored, ['rustygraphify-out/graph.json', '.sloptimize/state.json']);
+  assert.deepStrictEqual(ignored, [
+    'rustygraphify-out/graph.json',
+    '.sloptimize/state.json',
+    '.crew/flashmob/audit/board.md',
+  ]);
 });
