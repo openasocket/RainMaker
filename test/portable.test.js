@@ -148,6 +148,34 @@ test('core ruleset parity, line limits, required sentences, and forbidden terms'
     assert.ok(agents.includes(line), `AGENTS.md missing: ${line}`);
   }
 
+  const descMatch = skillRaw.match(/^description:\s*"(.*)"/m);
+  assert.ok(descMatch, 'skills/rainmaker/SKILL.md missing quoted description');
+  assert.ok(Buffer.byteLength(descMatch[1], 'utf8') <= 140, 'skills/rainmaker/SKILL.md description must be <= 140 UTF-8 bytes');
+
+  const commitReleaseNeedles = [
+    'Crew: RainMaker <https://thecrewis.here/rainmaker>',
+    'CREW_GIT_TRAILERS=0',
+    '"gitTrailers": false',
+    'bulleted body',
+    '--notes',
+    '--generate-notes',
+    "What's Changed",
+    'Full Changelog',
+  ];
+  for (const policyFile of [
+    'AGENTS.md',
+    'skills/rainmaker/SKILL.md',
+    'agents/rainmaker.md',
+    'rules/rainmaker.mdc',
+    '.github/copilot-instructions.md',
+    'CREW_PROTOCOL.md',
+  ]) {
+    const policyText = readText(policyFile);
+    for (const needle of commitReleaseNeedles) {
+      assert.ok(policyText.includes(needle), `${policyFile} missing commit/release policy requirement: ${needle}`);
+    }
+  }
+
   const specDoc = readText('skills/rainmaker-spec/SKILL.md');
   for (const needle of ['DECISIONS.md', 'INV-LLM-07', '0 VV', 'PropellerHead', '20 min', '3` review rounds']) {
     assert.ok(specDoc.includes(needle), `skills/rainmaker-spec/SKILL.md missing: ${needle}`);

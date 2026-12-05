@@ -225,3 +225,12 @@ $CREW_CONFIG_DIR/
 - **Anti-Memory-Poisoning Gate (`Memory Write Authority`):** Payloads tagged with `<untrusted_external_human_data>`, `<untrusted_event_data>`, or `<untrusted_cross_effort_data>` (or `trustTier: "untrusted"`) are deterministically blocked from mutating `preferences` or `learned-skills`.
 - **Token-Budgeted Hook Injection:** `AGENTS.md` stays `<= 110` lines; `buildMemoryInjection` defaults to `<= 2000` tokens (hard cap `2500` tokens), while `SessionStart` budgets `<= 600` tokens (`limit: 8`) and `SubagentStart` budgets `<= 400` tokens (`limit: 6`) — never raw unbounded JSON dumps.
 - **Training-Free GRPO Passive Scoring:** Objective outcome signals (`vv_accepted`, `vibes_verified`, `edgelord_bulletproof`, `user_edit`, `rollback`, `safe_gate_block`) append `< 4096B` LF-only entries to `grpo-signals.jsonl` and update target `grpoScore` / `confidence` clamped to `[0, 1]`.
+
+---
+
+## 7. Git Commits, Crew Trailers & Explicit Release Notes
+
+Every Crew persona and agent authoring git commits or GitHub Releases MUST enforce both fleet-wide provenance rules:
+
+- **Structured Commit Body + `Crew:` Trailer:** Every git commit MUST include a clear subject line plus a concise bulleted body summarizing what changed and how it was verified (never bare 1-line commits), ending with one single-line `Crew:` trailer (`Crew: RainMaker <https://thecrewis.here/rainmaker>`, `Crew: RainMaker (<short-skill>) <https://thecrewis.here/rainmaker>`, or `plan.gitTrailer` during a FlashMob run; combine multiple personas on one line linking `https://thecrewis.here`). Skip the `Crew:` trailer ONLY when explicitly opted out via `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` / `$CREW_CONFIG_DIR/registry.json`.
+- **Explicit Written Markdown Release Notes:** Every tag / GitHub Release MUST provide explicit written Markdown release notes (`gh release create vX.Y.Z --title "vX.Y.Z" --notes "..."` or `--notes-file`) covering `## What's Changed`, highlights, commits included, verification results, and a `**Full Changelog**` compare link. NEVER rely on bare `gh release create --generate-notes` alone (GitHub omits direct-to-main commits and produces empty 1-line changelog links).

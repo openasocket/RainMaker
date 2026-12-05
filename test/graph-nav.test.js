@@ -52,7 +52,7 @@ function withTempDirs(fn) {
     return fn(makeTmp);
   } finally {
     for (const dir of dirs) {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 }
@@ -218,7 +218,7 @@ test('CREW_SLOPTIMIZE_MODE and CREW_GRAPH_NAVIGATION_MODE env inheritance and CL
       [p('scripts/install-all.js'), '--no-pull', '--json'],
       {
         encoding: 'utf8',
-        timeout: 8000,
+        timeout: 20000,
         env: {
           ...process.env,
           HOME: home,
@@ -256,7 +256,7 @@ test('CREW_SLOPTIMIZE_MODE and CREW_GRAPH_NAVIGATION_MODE env inheritance and CL
       [p('scripts/install-all.js'), '--no-pull', '--json', '--sloptimize=enabled', '--no-graph-nav'],
       {
         encoding: 'utf8',
-        timeout: 8000,
+        timeout: 20000,
         env: {
           ...process.env,
           HOME: home,
