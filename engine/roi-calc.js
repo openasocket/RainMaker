@@ -20,11 +20,14 @@ const {
   MAX_REVIEW_ROUNDS,
   STUCK_TIMEOUT_MINUTES,
   RAINMAKER_FILE,
+  RAINMAKER_INBOX_FILE,
   DECISIONS_FILE,
   parseEPatchHours,
   isSafeGateProposal,
   priorityFromScore,
   isChurnCapped,
+  findSensitiveIssue,
+  stripSpoofedWireTags,
   sanitizeText,
   sanitizeLedger,
   localLedgerFile,
@@ -45,6 +48,10 @@ const VALID_STATUSES = new Set(['approved', 'in_progress', 'delivered', 'deferre
 const CLOSED_INCIDENT_STATUSES = new Set(['resolved', 'closed', 'dismissed', 'remediated', 'fixed']);
 const FOUNDRY_TIMEOUT_MS = 5000;
 const FOUNDRY_MAX_BUFFER = 1024 * 1024;
+const GIT_TIMEOUT_MS = 5000;
+const GIT_MAX_BUFFER = 2 * 1024 * 1024;
+const CLOSED_FAULT_STATUSES = new Set(['resolved', 'closed', 'dismissed', 'remediated', 'fixed', 'verified']);
+const FAILING_GLASS_STATUSES = new Set(['fail', 'failed', 'failing', 'blocked', 'broken', 'red', 'error', 'unverified', 'missing']);
 const SCRUBBED_ENV_KEYS = Object.freeze([
   'NODE_OPTIONS',
   'LD_PRELOAD',
@@ -115,6 +122,83 @@ function loadWorkspaceLedger(cwd = process.cwd(), env = process.env) {
     return { ledger: sanitizeLedger(sharedCfg, env), ledgerFound: true, ledgerSource: 'shared' };
   }
   return { ledger: sanitizeLedger({}, env), ledgerFound: false, ledgerSource: 'none' };
+}
+
+function readWorkspaceStoreStrictSymlink(filePath, maxBytes, label, stopDir = null, { strictJson = false } = {}) {
+  try {
+    return readPlainJsonObjectBounded(filePath, maxBytes, label, stopDir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    if (err && /Refusing symlinked|Refusing non-regular|exceeds \d+ bytes/i.test(err.message)) {
+      throw err;
+    }
+    if (strictJson) throw err;
+    return { __parseError: sanitizeText(err.message, 160) };
+  }
+}
+
+function readRawWorkspaceLedger(cwd = process.cwd(), env = process.env) {
+  const resolvedCwd = path.resolve(cwd);
+  const localPath = localLedgerFile(resolvedCwd, env);
+  const localCfg = readWorkspaceStoreStrictSymlink(localPath, MAX_INPUT_BYTES, 'local RainMaker ledger', null, { strictJson: false });
+  if (localCfg && !localCfg.__parseError && localCfg.shared === false) {
+    return {
+      rawLedger: localCfg,
+      ledger: sanitizeLedger(localCfg, env),
+      ledgerFound: true,
+      ledgerSource: 'local',
+    };
+  }
+
+  const sharedPath = sharedLedgerFile(resolvedCwd);
+  const sharedCfg = readWorkspaceStoreStrictSymlink(sharedPath, MAX_INPUT_BYTES, RAINMAKER_FILE, resolvedCwd, { strictJson: true });
+  if (sharedCfg) {
+    return {
+      rawLedger: sharedCfg,
+      ledger: sanitizeLedger(sharedCfg, env),
+      ledgerFound: true,
+      ledgerSource: 'shared',
+    };
+  }
+  return {
+    rawLedger: {},
+    ledger: sanitizeLedger({}, env),
+    ledgerFound: false,
+    ledgerSource: 'none',
+  };
+}
+
+function validateGitRef(ref) {
+  if (typeof ref !== 'string') {
+    throw new Error('Invalid --base git ref: must be a non-empty string');
+  }
+  const trimmed = ref.trim();
+  if (!trimmed) {
+    throw new Error('Invalid --base git ref: empty value');
+  }
+  if (trimmed.startsWith('-')) {
+    throw new Error(`Invalid --base git ref "${trimmed}": leading '-' is not allowed`);
+  }
+  if (/[\x00-\x1f\x7f\s]/.test(trimmed) || trimmed.includes('..')) {
+    throw new Error(`Invalid --base git ref "${trimmed}": contains disallowed whitespace, control chars, or '..'`);
+  }
+  return trimmed;
+}
+
+function runGit(args, options = {}) {
+  const cwd = options.cwd || process.cwd();
+  const env = options.env || process.env;
+  const gitBin = options.gitBin || 'git';
+  const spawnImpl = typeof options.spawnSync === 'function' ? options.spawnSync : spawnSync;
+  return spawnImpl(gitBin, args, {
+    cwd,
+    env: buildScrubbedEnv(env),
+    encoding: 'utf8',
+    shell: false,
+    timeout: GIT_TIMEOUT_MS,
+    maxBuffer: GIT_MAX_BUFFER,
+    windowsHide: true,
+  });
 }
 
 function extractOverrides(obj) {
@@ -923,6 +1007,1029 @@ function evaluateWithEngine(inputData, telemetry, options = {}) {
   };
 }
 
+function normalizeRelPath(p) {
+  return String(p || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '');
+}
+
+function splitPatternList(raw) {
+  return String(raw || '')
+    .split(',')
+    .map((s) => s.trim().replace(/^[`'"]+|[`'"]+$/g, '').trim())
+    .filter(Boolean);
+}
+
+function escapeRegexLiteral(ch) {
+  return ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function compileGlobSegmentRegex(pattern) {
+  const norm = normalizeRelPath(pattern);
+  if (!norm) return null;
+  let regexStr = '^';
+  for (let i = 0; i < norm.length; i += 1) {
+    const ch = norm[i];
+    if (ch === '*') {
+      if (norm[i + 1] === '*') {
+        if (norm[i + 2] === '/') {
+          regexStr += '(?:.*/)?';
+          i += 2;
+        } else {
+          regexStr += '.*';
+          i += 1;
+        }
+      } else {
+        regexStr += '[^/]*';
+      }
+    } else if (ch === '?') {
+      regexStr += '[^/]';
+    } else {
+      regexStr += escapeRegexLiteral(ch);
+    }
+  }
+  regexStr += '$';
+  return new RegExp(regexStr);
+}
+
+function matchesCutlinePattern(filePath, pattern) {
+  const cleanFile = normalizeRelPath(filePath);
+  const cleanPat = normalizeRelPath(pattern);
+  if (!cleanFile || !cleanPat) return false;
+
+  if (cleanPat.endsWith('/')) {
+    return cleanFile.startsWith(cleanPat);
+  }
+  if (!cleanPat.includes('*') && !cleanPat.includes('?')) {
+    if (cleanFile === cleanPat || cleanFile.startsWith(`${cleanPat}/`)) return true;
+    if (!cleanPat.includes('/') && path.posix.basename(cleanFile) === cleanPat) return true;
+    return false;
+  }
+
+  const re = compileGlobSegmentRegex(cleanPat);
+  if (!re) return false;
+  if (re.test(cleanFile)) return true;
+  if (!cleanPat.includes('/')) {
+    return re.test(path.posix.basename(cleanFile));
+  }
+  return false;
+}
+
+function parseCutlineRules(rawLedger = {}) {
+  const ledger = isPlainObject(rawLedger) ? rawLedger : {};
+  const rulesObj = isPlainObject(ledger.cutlineRules) ? ledger.cutlineRules : {};
+  const cutlineEntries = Array.isArray(ledger.cutline) ? ledger.cutline : [];
+
+  let forbidRuntimeDeps = true;
+  if (rulesObj.forbidRuntimeDeps === false || rulesObj.allowRuntimeDeps === true) {
+    forbidRuntimeDeps = false;
+  }
+  let depRule = 'Default Cut-to-Bone rule: zero unrequested runtime npm dependencies';
+  let maxFiles = Number.isInteger(rulesObj.maxFiles) && rulesObj.maxFiles >= 0
+    ? rulesObj.maxFiles
+    : (Number.isInteger(rulesObj.maxFilesTouched) && rulesObj.maxFilesTouched >= 0 ? rulesObj.maxFilesTouched : null);
+  let maxLocDelta = Number.isFinite(Number(rulesObj.maxLocDelta ?? rulesObj.maxLoc))
+    ? Number(rulesObj.maxLocDelta ?? rulesObj.maxLoc)
+    : null;
+  let maxBridgeDelta = Number.isFinite(Number(rulesObj.maxBridgeDelta))
+    ? Number(rulesObj.maxBridgeDelta)
+    : 0;
+
+  const forbiddenPatterns = [];
+  const seenPatterns = new Set();
+  const addPattern = (pat, ruleText) => {
+    const clean = normalizeRelPath(String(pat || '').replace(/^[`'"]+|[`'"]+$/g, ''));
+    if (!clean || seenPatterns.has(clean)) return;
+    seenPatterns.add(clean);
+    forbiddenPatterns.push({
+      pattern: clean,
+      rule: sanitizeText(String(ruleText || clean), 160),
+    });
+  };
+
+  for (const key of ['forbiddenPaths', 'forbiddenGlobs', 'forbidPaths', 'denyPaths']) {
+    if (Array.isArray(rulesObj[key])) {
+      for (const pat of rulesObj[key]) addPattern(pat, `${key}: ${pat}`);
+    }
+  }
+
+  for (const entry of cutlineEntries) {
+    if (isPlainObject(entry)) {
+      if (entry.forbidRuntimeDeps === false) forbidRuntimeDeps = false;
+      for (const key of ['forbiddenPaths', 'forbiddenGlobs', 'forbidPaths', 'denyPaths', 'paths', 'globs']) {
+        if (Array.isArray(entry[key])) {
+          for (const pat of entry[key]) addPattern(pat, `${key}: ${pat}`);
+        }
+      }
+      if (typeof entry.pattern === 'string') addPattern(entry.pattern, entry.rule || entry.pattern);
+      if (typeof entry.path === 'string') addPattern(entry.path, entry.rule || entry.path);
+      if (typeof entry.glob === 'string') addPattern(entry.glob, entry.rule || entry.glob);
+      if (Number.isInteger(entry.maxFiles) && entry.maxFiles >= 0) maxFiles = entry.maxFiles;
+      if (Number.isFinite(Number(entry.maxLocDelta))) maxLocDelta = Number(entry.maxLocDelta);
+      if (Number.isFinite(Number(entry.maxBridgeDelta))) maxBridgeDelta = Number(entry.maxBridgeDelta);
+      continue;
+    }
+
+    if (typeof entry !== 'string') continue;
+    const text = entry.trim();
+    if (!text) continue;
+
+    if (/\b(?:no|forbid(?:den)?|zero|ban(?:ned)?|avoid)\b.{0,40}\b(?:runtime\s+)?(?:npm\s+)?dependenc(?:y|ies)|no[-_\s]?new[-_\s]?(?:npm[-_\s]?)?deps?\b|zero[-_\s]?(?:external[-_\s]?)?(?:npm[-_\s]?)?deps?\b/i.test(text)) {
+      forbidRuntimeDeps = true;
+      depRule = sanitizeText(text, 160);
+    }
+
+    const dirMatch = /^(?:forbid(?:den)?(?:[-_\s]?paths?|[-_\s]?globs?)?|deny(?:[-_\s]?paths?)?|block(?:ed)?(?:[-_\s]?paths?)?|exclude(?:[-_\s]?paths?)?|path|glob)\s*:\s*(.+)$/i.exec(text);
+    if (dirMatch) {
+      for (const pat of splitPatternList(dirMatch[1])) {
+        addPattern(pat, text);
+      }
+      continue;
+    }
+
+    const maxFilesMatch = /^max[-_\s]?files?\s*:\s*(\d+)$/i.exec(text);
+    if (maxFilesMatch) {
+      maxFiles = Number(maxFilesMatch[1]);
+      continue;
+    }
+
+    const maxLocMatch = /^max[-_\s]?loc(?:[-_\s]?delta)?\s*:\s*(\d+)$/i.exec(text);
+    if (maxLocMatch) {
+      maxLocDelta = Number(maxLocMatch[1]);
+      continue;
+    }
+
+    const maxBridgeMatch = /^max[-_\s]?bridges?(?:[-_\s]?delta)?\s*:\s*(\d+)$/i.exec(text);
+    if (maxBridgeMatch) {
+      maxBridgeDelta = Number(maxBridgeMatch[1]);
+      continue;
+    }
+
+    if (!/\s/.test(text) && (text.includes('/') || text.includes('*') || text.startsWith('.'))) {
+      addPattern(text, text);
+      continue;
+    }
+
+    const impMatch = /^(?:no|do\s+not|don't|never|forbid(?:den)?|avoid)\s+(?:changes?|edits?|modifications?|writes?|touch(?:ing)?|files?|adding|creating)\s+(?:in|to|under|matching)?\s*[`'"]?([^\s`'"]+)[`'"]?$/i.exec(text);
+    if (impMatch) {
+      const candidate = impMatch[1];
+      if (candidate.includes('/') || candidate.includes('*')) {
+        addPattern(candidate, text);
+      }
+    }
+  }
+
+  return {
+    cutlineCount: cutlineEntries.length,
+    forbidRuntimeDeps,
+    depRule,
+    forbiddenPatterns,
+    maxFiles,
+    maxLocDelta,
+    maxBridgeDelta,
+  };
+}
+
+function parseGitNumstat(stdout) {
+  let locAdded = 0;
+  let locRemoved = 0;
+  const files = [];
+  for (const rawLine of String(stdout || '').split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+    const parts = line.split('\t');
+    if (parts.length < 3) continue;
+    const addRaw = parts[0].trim();
+    const remRaw = parts[1].trim();
+    const fileRaw = parts.slice(2).join('\t').trim();
+    if (/^\d+$/.test(addRaw)) locAdded += Number(addRaw);
+    if (/^\d+$/.test(remRaw)) locRemoved += Number(remRaw);
+    if (fileRaw) files.push(normalizeRelPath(fileRaw));
+  }
+  return { locAdded, locRemoved, files };
+}
+
+function parseGitNameOnly(stdout) {
+  return String(stdout || '')
+    .split(/\r?\n/)
+    .map((line) => normalizeRelPath(line))
+    .filter(Boolean);
+}
+
+function extractBridgeCount(obj) {
+  if (!isPlainObject(obj) || !isPlainObject(obj.architecture)) return null;
+  const n = Number(obj.architecture.bridgeCount);
+  return Number.isFinite(n) ? n : null;
+}
+
+function readGitShowJson(effectiveBase, repoRelPath, gitOpts) {
+  if (!effectiveBase) return { ok: false, data: null };
+  const res = runGit(['show', `${effectiveBase}:${repoRelPath}`], gitOpts);
+  if (!res || res.error || res.status !== 0) {
+    return { ok: false, data: null };
+  }
+  try {
+    const parsed = JSON.parse(String(res.stdout || ''));
+    return isPlainObject(parsed) ? { ok: true, data: parsed } : { ok: false, data: null };
+  } catch {
+    return { ok: false, data: null };
+  }
+}
+
+function checkDiffCutline(options = {}) {
+  const cwd = path.resolve(options.cwd || process.cwd());
+  const env = options.env || process.env;
+  const baseRef = options.baseRef !== undefined && options.baseRef !== null
+    ? validateGitRef(options.baseRef)
+    : null;
+  const gitOpts = { cwd, env, spawnSync: options.spawnSync, gitBin: options.gitBin };
+
+  let rawLedger = {};
+  if (options.inputPath) {
+    const resolvedInput = path.resolve(cwd, options.inputPath);
+    const stopDir = resolveStopDir(resolvedInput, cwd);
+    const loaded = readWorkspaceStoreStrictSymlink(resolvedInput, MAX_INPUT_BYTES, 'cutline ledger input', stopDir, { strictJson: true });
+    if (loaded) rawLedger = loaded;
+  } else {
+    rawLedger = readRawWorkspaceLedger(cwd, env).rawLedger;
+  }
+
+  const rules = parseCutlineRules(rawLedger);
+
+  let effectiveBase = baseRef;
+  let numstatStdout = '';
+  let nameOnlyStdout = '';
+
+  if (effectiveBase) {
+    const numRes = runGit(['diff', '--numstat', effectiveBase], gitOpts);
+    if (numRes.error) {
+      throw new Error(`git diff --numstat failed: ${numRes.error.message}`);
+    }
+    if (numRes.status !== 0) {
+      const detail = sanitizeText(String(numRes.stderr || numRes.stdout || ''), 160);
+      throw new Error(`git diff --numstat ${effectiveBase} failed (exit ${numRes.status})${detail ? `: ${detail}` : ''}`);
+    }
+    numstatStdout = numRes.stdout || '';
+
+    const nameRes = runGit(['diff', '--name-only', effectiveBase], gitOpts);
+    if (nameRes.error) {
+      throw new Error(`git diff --name-only failed: ${nameRes.error.message}`);
+    }
+    if (nameRes.status !== 0) {
+      const detail = sanitizeText(String(nameRes.stderr || nameRes.stdout || ''), 160);
+      throw new Error(`git diff --name-only ${effectiveBase} failed (exit ${nameRes.status})${detail ? `: ${detail}` : ''}`);
+    }
+    nameOnlyStdout = nameRes.stdout || '';
+  } else {
+    const headRes = runGit(['rev-parse', '--verify', 'HEAD'], gitOpts);
+    if (headRes.error) {
+      throw new Error(`git rev-parse HEAD failed: ${headRes.error.message}`);
+    }
+    if (headRes.status === 0) {
+      effectiveBase = 'HEAD';
+      const numRes = runGit(['diff', '--numstat', 'HEAD'], gitOpts);
+      if (numRes.error) throw new Error(`git diff --numstat HEAD failed: ${numRes.error.message}`);
+      if (numRes.status !== 0) {
+        const detail = sanitizeText(String(numRes.stderr || numRes.stdout || ''), 160);
+        throw new Error(`git diff --numstat HEAD failed (exit ${numRes.status})${detail ? `: ${detail}` : ''}`);
+      }
+      numstatStdout = numRes.stdout || '';
+
+      const nameRes = runGit(['diff', '--name-only', 'HEAD'], gitOpts);
+      if (nameRes.error) throw new Error(`git diff --name-only HEAD failed: ${nameRes.error.message}`);
+      if (nameRes.status !== 0) {
+        const detail = sanitizeText(String(nameRes.stderr || nameRes.stdout || ''), 160);
+        throw new Error(`git diff --name-only HEAD failed (exit ${nameRes.status})${detail ? `: ${detail}` : ''}`);
+      }
+      nameOnlyStdout = nameRes.stdout || '';
+    } else {
+      effectiveBase = null;
+      const stagedNum = runGit(['diff', '--cached', '--numstat'], gitOpts);
+      const workNum = runGit(['diff', '--numstat'], gitOpts);
+      const stagedNames = runGit(['diff', '--cached', '--name-only'], gitOpts);
+      const workNames = runGit(['diff', '--name-only'], gitOpts);
+      numstatStdout = `${stagedNum.stdout || ''}\n${workNum.stdout || ''}`;
+      nameOnlyStdout = `${stagedNames.stdout || ''}\n${workNames.stdout || ''}`;
+    }
+  }
+
+  const untrackedRes = runGit(['ls-files', '--others', '--exclude-standard'], gitOpts);
+  const untrackedFiles = untrackedRes && !untrackedRes.error && untrackedRes.status === 0
+    ? parseGitNameOnly(untrackedRes.stdout)
+    : [];
+
+  const parsedNum = parseGitNumstat(numstatStdout);
+  const nameFiles = parseGitNameOnly(nameOnlyStdout);
+  const filesSet = new Set([...parsedNum.files, ...nameFiles, ...untrackedFiles]);
+  const filesTouched = [...filesSet].sort();
+  const locAdded = parsedNum.locAdded;
+  const locRemoved = parsedNum.locRemoved;
+  const netLocDelta = locAdded - locRemoved;
+
+  const violations = [];
+
+  // 1. Forbidden new runtime npm dependencies in package.json
+  const currentPkgPath = path.join(cwd, 'package.json');
+  const currentPkg = readWorkspaceStoreStrictSymlink(currentPkgPath, MAX_INPUT_BYTES, 'package.json', cwd);
+  let addedDeps = [];
+  if (currentPkg && !currentPkg.__parseError && isPlainObject(currentPkg.dependencies)) {
+    let baseDeps = {};
+    if (effectiveBase) {
+      const basePkgRes = readGitShowJson(effectiveBase, 'package.json', gitOpts);
+      if (basePkgRes.ok) {
+        baseDeps = isPlainObject(basePkgRes.data.dependencies) ? basePkgRes.data.dependencies : {};
+      } else if (!filesSet.has('package.json')) {
+        baseDeps = currentPkg.dependencies;
+      }
+    } else if (!filesSet.has('package.json')) {
+      baseDeps = currentPkg.dependencies;
+    }
+
+    addedDeps = Object.keys(currentPkg.dependencies)
+      .filter((dep) => !Object.prototype.hasOwnProperty.call(baseDeps, dep))
+      .sort();
+
+    if (addedDeps.length > 0 && rules.forbidRuntimeDeps) {
+      violations.push({
+        type: 'added-runtime-dep',
+        deps: addedDeps,
+        rule: rules.depRule,
+        message: `Forbidden runtime npm dependency addition(s) in package.json: ${addedDeps.join(', ')}`,
+      });
+    }
+  }
+
+  // 2. Forbidden paths / globs from .rainmaker.json cutline
+  for (const file of filesTouched) {
+    for (const entry of rules.forbiddenPatterns) {
+      if (matchesCutlinePattern(file, entry.pattern)) {
+        violations.push({
+          type: 'forbidden-path',
+          file,
+          pattern: entry.pattern,
+          rule: entry.rule,
+          message: `Touched path "${file}" violates cutline pattern "${entry.pattern}"`,
+        });
+        break;
+      }
+    }
+  }
+
+  // 3. File count & LOC delta caps
+  if (rules.maxFiles !== null && filesTouched.length > rules.maxFiles) {
+    violations.push({
+      type: 'max-files-exceeded',
+      limit: rules.maxFiles,
+      actual: filesTouched.length,
+      message: `Touched ${filesTouched.length} file(s), exceeding cutline cap of ${rules.maxFiles}`,
+    });
+  }
+  if (rules.maxLocDelta !== null && netLocDelta > rules.maxLocDelta) {
+    violations.push({
+      type: 'max-loc-exceeded',
+      limit: rules.maxLocDelta,
+      actual: netLocDelta,
+      message: `Net LOC delta +${netLocDelta} exceeds cutline cap of +${rules.maxLocDelta}`,
+    });
+  }
+
+  // 4. .neckbeard.json architecture.bridgeCount delta
+  const neckbeardPath = path.join(cwd, '.neckbeard.json');
+  const currentNb = readWorkspaceStoreStrictSymlink(neckbeardPath, MAX_INPUT_BYTES, '.neckbeard.json', cwd);
+  const currentBridges = currentNb && !currentNb.__parseError ? extractBridgeCount(currentNb) : null;
+  let baseBridges = null;
+  let bridgeDelta = 0;
+
+  if (currentBridges !== null) {
+    if (effectiveBase) {
+      const baseNbRes = readGitShowJson(effectiveBase, '.neckbeard.json', gitOpts);
+      const parsedBaseBridges = baseNbRes.ok ? extractBridgeCount(baseNbRes.data) : null;
+      if (parsedBaseBridges !== null) {
+        baseBridges = parsedBaseBridges;
+        bridgeDelta = currentBridges - baseBridges;
+      } else if (filesSet.has('.neckbeard.json')) {
+        baseBridges = 0;
+        bridgeDelta = currentBridges;
+      } else {
+        baseBridges = currentBridges;
+        bridgeDelta = 0;
+      }
+    } else if (filesSet.has('.neckbeard.json')) {
+      baseBridges = 0;
+      bridgeDelta = currentBridges;
+    }
+  }
+
+  if (bridgeDelta > rules.maxBridgeDelta) {
+    violations.push({
+      type: 'bridge-count-increase',
+      baseBridges,
+      currentBridges,
+      bridgeDelta,
+      limit: rules.maxBridgeDelta,
+      message: `.neckbeard.json architecture.bridgeCount increased by +${bridgeDelta} (limit: +${rules.maxBridgeDelta})`,
+    });
+  }
+
+  return {
+    ok: true,
+    schemaVersion: 1,
+    gate: 'cut-to-bone',
+    mode: 'check-diff',
+    baseRef: effectiveBase,
+    pass: violations.length === 0,
+    violations,
+    addedDeps,
+    filesTouched,
+    filesTouchedCount: filesTouched.length,
+    locAdded,
+    locRemoved,
+    netLocDelta,
+    bridgeDelta,
+    ...(currentBridges !== null ? { currentBridgeCount: currentBridges } : {}),
+    ...(baseBridges !== null ? { baseBridgeCount: baseBridges } : {}),
+    cutlineCount: rules.cutlineCount,
+  };
+}
+
+function evaluateAcceptanceProof(rawProof) {
+  const proof = String(rawProof || '').trim();
+  if (!proof) {
+    return { valid: false, reason: 'missing-proof', hasCommandEvidence: false, hasExitZero: false, hasCountEvidence: false };
+  }
+
+  if (/\bexit(?:\s+code)?\s*[=:]?\s*[1-9]\d*\b/i.test(proof) || /\b[1-9]\d*\s+fail(?:ed|ure|ures)\b/i.test(proof)) {
+    return { valid: false, reason: 'failing-proof', hasCommandEvidence: true, hasExitZero: false, hasCountEvidence: false };
+  }
+
+  const hasCommandEvidence = (
+    /\b(?:node|npm|npx|pnpm|yarn|bun|pytest|python3?|cargo|go\s+test|jest|vitest|mocha|rspec|phpunit|mvn|gradle|make|bash|sh|deno|crew(?:-bench)?|git|curl)\s+[^\s]+/i.test(proof) ||
+    /(?:^|\s)--(?:test|check|json|verify|audit)\b/i.test(proof) ||
+    /\b[\w./-]+\.(?:test|spec)\.[a-z0-9]+\b/i.test(proof)
+  );
+  const hasExitZero = /\bexit(?:\s+code)?\s*[=:]?\s*0\b|\brc\s*=\s*0\b|\bstatus\s*=\s*0\b/i.test(proof);
+  const hasCountEvidence = /\b\d+\s*\/\s*\d+\b|\b\d+\s+(?:pass(?:ed|ing)?|tests?|assertions?|specs?|checks?|suites?)\b|\b(?:0|zero)\s+(?:fail(?:ure)?s?|errors?|skips?)\b|\b100%\s*(?:pass(?:ed|ing)?|ok)?\b|\bpasses?\s+100%\b/i.test(proof);
+  const hasPassWord = /\b(?:pass(?:es|ed|ing)?|ok|succeed(?:s|ed)?|verified)\b/i.test(proof);
+
+  const valid = (hasCommandEvidence && (hasExitZero || hasCountEvidence || hasPassWord)) ||
+    (hasExitZero && hasCountEvidence);
+
+  return {
+    valid,
+    reason: valid ? 'verified-command-proof' : 'prose-only-proof',
+    hasCommandEvidence,
+    hasExitZero,
+    hasCountEvidence,
+  };
+}
+
+function countOpenFaultEntries(rawField) {
+  if (typeof rawField === 'number' && Number.isFinite(rawField)) {
+    return Math.max(0, Math.floor(rawField));
+  }
+  if (!Array.isArray(rawField)) return null;
+  let open = 0;
+  for (const item of rawField) {
+    if (!isPlainObject(item)) {
+      open += 1;
+      continue;
+    }
+    const st = String(item.status || item.state || 'open').trim().toLowerCase();
+    if (!CLOSED_FAULT_STATUSES.has(st)) open += 1;
+  }
+  return open;
+}
+
+function inspectCrossStoreGates(cwd) {
+  const blockers = [];
+
+  // 1. .edgelord.json (openFaults / openBreaches)
+  const edgelordPath = path.join(cwd, '.edgelord.json');
+  const el = readWorkspaceStoreStrictSymlink(edgelordPath, MAX_INPUT_BYTES, '.edgelord.json', cwd);
+  let edgelordStatus = { present: false, openFaults: 0 };
+  if (el) {
+    if (el.__parseError) {
+      edgelordStatus = { present: true, openFaults: 1, parseError: el.__parseError };
+      blockers.push({
+        store: '.edgelord.json',
+        code: 'edgelord-store-corrupt',
+        message: `.edgelord.json is unreadable: ${el.__parseError}`,
+      });
+    } else {
+      const counts = [
+        countOpenFaultEntries(el.openFaults),
+        countOpenFaultEntries(el.openBreaches),
+        countOpenFaultEntries(el.faults),
+        countOpenFaultEntries(el.breaches),
+      ].filter((n) => n !== null);
+      const openFaults = counts.length > 0 ? counts[0] : 0;
+      edgelordStatus = { present: true, openFaults };
+      if (openFaults > 0) {
+        blockers.push({
+          store: '.edgelord.json',
+          code: 'edgelord-open-faults',
+          count: openFaults,
+          message: `.edgelord.json reports ${openFaults} open fault(s)/breach(es)`,
+        });
+      }
+    }
+  }
+
+  // 2. .hipster.json (glassStatus / liveProofs)
+  const hipsterPath = path.join(cwd, '.hipster.json');
+  const hp = readWorkspaceStoreStrictSymlink(hipsterPath, MAX_INPUT_BYTES, '.hipster.json', cwd);
+  let hipsterStatus = { present: false, glassStatus: null, failingLiveProofs: 0 };
+  if (hp) {
+    if (hp.__parseError) {
+      hipsterStatus = { present: true, glassStatus: 'error', failingLiveProofs: 1, parseError: hp.__parseError };
+      blockers.push({
+        store: '.hipster.json',
+        code: 'hipster-store-corrupt',
+        message: `.hipster.json is unreadable: ${hp.__parseError}`,
+      });
+    } else {
+      const glassStatus = hp.glassStatus !== undefined ? sanitizeText(String(hp.glassStatus), 48) : null;
+      const glassNorm = String(glassStatus || '').trim().toLowerCase();
+      let failingLiveProofs = 0;
+      if (Array.isArray(hp.liveProofs)) {
+        for (const proof of hp.liveProofs) {
+          if (!isPlainObject(proof)) continue;
+          const pStatus = String(proof.status || proof.result || '').trim().toLowerCase();
+          if (proof.pass === false || proof.passed === false || proof.ok === false || FAILING_GLASS_STATUSES.has(pStatus)) {
+            failingLiveProofs += 1;
+          }
+        }
+      }
+      const emptyLiveProofs = Array.isArray(hp.liveProofs) && hp.liveProofs.length === 0 && !glassNorm;
+      const glassFailed = Boolean(glassNorm && FAILING_GLASS_STATUSES.has(glassNorm));
+      hipsterStatus = { present: true, glassStatus, failingLiveProofs };
+      if (glassFailed || failingLiveProofs > 0 || emptyLiveProofs) {
+        blockers.push({
+          store: '.hipster.json',
+          code: 'hipster-glass-failed',
+          ...(glassStatus ? { glassStatus } : {}),
+          failingLiveProofs,
+          message: `.hipster.json Live-Glass gate failed (glassStatus=${glassStatus || 'unset'}, failingLiveProofs=${failingLiveProofs})`,
+        });
+      }
+    }
+  }
+
+  // 3. .ai-audit/incidents/ open incidents
+  const vibesIncidents = countOpenIncidentsSafe(cwd);
+  if (vibesIncidents > 0) {
+    blockers.push({
+      store: '.ai-audit/incidents/',
+      code: 'open-vibes-incidents',
+      count: vibesIncidents,
+      message: `.ai-audit/incidents/ has ${vibesIncidents} open incident(s)`,
+    });
+  }
+
+  return {
+    crossStoreStatus: {
+      edgelord: edgelordStatus,
+      hipster: hipsterStatus,
+      vibesIncidents,
+    },
+    crossStoreBlockers: blockers,
+  };
+}
+
+function auditDeliveryGate(options = {}) {
+  const cwd = path.resolve(options.cwd || process.cwd());
+  const env = options.env || process.env;
+  const requestedId = options.itemId ? sanitizeText(String(options.itemId).trim(), 32) : null;
+
+  let rawBacklog = [];
+  let ledgerFound = false;
+  let ledgerSource = 'none';
+
+  if (options.inputPath) {
+    const inputData = loadInputPayload(options.inputPath, cwd, env);
+    const resolvedInput = path.resolve(cwd, options.inputPath);
+    const stopDir = resolveStopDir(resolvedInput, cwd);
+    const parsedRaw = JSON.parse(readRegularFileBounded(resolvedInput, MAX_INPUT_BYTES, 'audit input', stopDir));
+    if (Array.isArray(parsedRaw)) {
+      rawBacklog = parsedRaw;
+    } else if (isPlainObject(parsedRaw)) {
+      rawBacklog = parsedRaw.approvedBacklog || parsedRaw.items || parsedRaw.backlog || inputData.items;
+    }
+    ledgerFound = true;
+    ledgerSource = 'input';
+  } else {
+    const loaded = readRawWorkspaceLedger(cwd, env);
+    rawBacklog = Array.isArray(loaded.rawLedger.approvedBacklog) ? loaded.rawLedger.approvedBacklog : [];
+    ledgerFound = loaded.ledgerFound;
+    ledgerSource = loaded.ledgerSource;
+  }
+
+  const { crossStoreStatus, crossStoreBlockers } = inspectCrossStoreGates(cwd);
+
+  const candidates = rawBacklog
+    .map((item, idx) => ({ raw: item, idx }))
+    .filter(({ raw }) => isPlainObject(raw));
+
+  const filtered = requestedId
+    ? candidates.filter(({ raw, idx }) => {
+        const id = sanitizeText(String(raw.id || `VAL-${String(idx + 1).padStart(2, '0')}`), 32);
+        return id.toLowerCase() === requestedId.toLowerCase();
+      })
+    : candidates;
+
+  const found = !requestedId || filtered.length > 0;
+  const auditedItems = [];
+  let deliveredCount = 0;
+  let passedCount = 0;
+  let failedCount = 0;
+  let churnCappedCount = 0;
+  let proseOnlyRejectedCount = 0;
+
+  for (const { raw, idx } of filtered) {
+    const norm = normalizeItem(raw, idx);
+    const rawProof = raw.acceptanceProof ?? raw.acceptance_proof ?? '';
+    const proofEval = evaluateAcceptanceProof(rawProof);
+    const churnCapped = norm.churnCapped || isChurnCapped(raw);
+    const reasons = [];
+    let reSliceAction = null;
+    let verifiedValue = 0;
+    let gateStatus = norm.status.toUpperCase();
+    let itemPass = true;
+
+    if (churnCapped) {
+      churnCappedCount += 1;
+      verifiedValue = 0;
+      itemPass = false;
+      gateStatus = 'CHURN-CAPPED';
+      reSliceAction = 'propellerhead';
+      reasons.push('inv-llm-07-churn-cap');
+      if (norm.churnReasons) {
+        for (const r of norm.churnReasons) reasons.push(r);
+      } else if (Number(raw.stuckSeconds) > STUCK_TIMEOUT_MINUTES * 60) {
+        reasons.push(`stuckSeconds>${STUCK_TIMEOUT_MINUTES * 60}`);
+      }
+    } else if (norm.status === 'delivered') {
+      if (!proofEval.valid) {
+        itemPass = false;
+        gateStatus = 'REJECTED';
+        reasons.push(proofEval.reason);
+        if (proofEval.reason === 'prose-only-proof' || proofEval.reason === 'missing-proof') {
+          proseOnlyRejectedCount += 1;
+        }
+      }
+      if (raw.verified === false) {
+        itemPass = false;
+        gateStatus = 'REJECTED';
+        reasons.push('unverified-item');
+      }
+      if (crossStoreBlockers.length > 0) {
+        itemPass = false;
+        if (gateStatus === 'DELIVERED') gateStatus = 'BLOCKED';
+        for (const blocker of crossStoreBlockers) {
+          reasons.push(blocker.code);
+        }
+      }
+      if (itemPass) {
+        deliveredCount += 1;
+        verifiedValue = Math.min(9999, +norm.valueScore.toFixed(2));
+        gateStatus = 'DELIVERED';
+      }
+    }
+
+    if (itemPass) {
+      passedCount += 1;
+    } else {
+      failedCount += 1;
+    }
+
+    auditedItems.push({
+      id: norm.id,
+      title: norm.title,
+      status: norm.status,
+      gateStatus,
+      pass: itemPass,
+      valueScore: norm.valueScore,
+      verifiedValue,
+      reviewRounds: norm.reviewRounds,
+      stuckMinutes: norm.stuckMinutes,
+      churnCapped,
+      ...(reSliceAction ? { reSliceAction } : {}),
+      proofValid: proofEval.valid,
+      proofReason: proofEval.reason,
+      reasons,
+    });
+  }
+
+  const verifiedValueTotal = +auditedItems.reduce((sum, it) => sum + it.verifiedValue, 0).toFixed(2);
+  const pass = found && failedCount === 0 && crossStoreBlockers.length === 0;
+
+  return {
+    ok: true,
+    schemaVersion: 1,
+    gate: 'measured',
+    mode: 'audit-delivery',
+    ledgerFound,
+    ledgerSource,
+    requestedId,
+    found,
+    pass,
+    totalAudited: auditedItems.length,
+    deliveredCount,
+    passedCount,
+    failedCount,
+    churnCappedCount,
+    proseOnlyRejectedCount,
+    verifiedValueTotal,
+    reSliceRequired: churnCappedCount > 0,
+    ...(churnCappedCount > 0 ? { reSliceAction: 'propellerhead' } : {}),
+    crossStoreStatus,
+    crossStoreBlockers,
+    ...(!found ? { errors: [`Backlog item "${requestedId}" not found`] } : {}),
+    items: auditedItems,
+  };
+}
+
+const PRIVATE_KEY_OR_KEY_RE = /(?:-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----|\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b|\bAIza[0-9A-Za-z_-]{35}\b)/;
+
+function categorizeSensitiveSnippet(snippet) {
+  const s = String(snippet || '');
+  if (/^(?:https?|wss?|ssh|ftp|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis(?:s)?):\/\//i.test(s)) return 'url';
+  if (/^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(s)) return 'email';
+  if (/^(?:\/(?:Users|home|private|var\/folders)\/|[A-Za-z]:\\|\\\\)/i.test(s)) return 'local-path';
+  if (/^(?:\b(?:AKIA|ASIA)|gh[pousr]_|github_pat_|sk-|xox[abprs]-|npm_)/i.test(s)) return 'secret';
+  if (/^(?:\[|::|(?:\d{1,3}\.){3}\d{1,3}$|[0-9a-f:]+$)/i.test(s)) return 'ip';
+  if (/\.(?:internal|corp|local|lan|amazonaws\.com|svc\.cluster\.local)$/i.test(s)) return 'internal-host';
+  return 'sensitive-data';
+}
+
+function detectCensorshipViolation(rawLine) {
+  const text = String(rawLine || '');
+  const issue = findSensitiveIssue(text);
+  if (issue) {
+    if (issue.kind === 'base64') {
+      return {
+        violated: true,
+        category: 'base64-secret',
+        reason: issue.detail || 'Base64-encoded secret or path/URL',
+      };
+    }
+    const category = categorizeSensitiveSnippet(issue.snippet);
+    return {
+      violated: true,
+      category,
+      reason: `Disallowed ${category} detected in inbox entry`,
+    };
+  }
+  if (PRIVATE_KEY_OR_KEY_RE.test(text)) {
+    return {
+      violated: true,
+      category: 'secret',
+      reason: 'Disallowed private key or live API secret detected in inbox entry',
+    };
+  }
+  return null;
+}
+
+function triageInboxReadOnly(options = {}) {
+  const cwd = path.resolve(options.cwd || process.cwd());
+  const targetPath = options.inputPath
+    ? path.resolve(cwd, options.inputPath)
+    : path.join(cwd, RAINMAKER_INBOX_FILE);
+  const stopDir = resolveStopDir(targetPath, cwd);
+
+  let rawText;
+  try {
+    rawText = readRegularFileBounded(targetPath, MAX_INPUT_BYTES, RAINMAKER_INBOX_FILE, stopDir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return {
+        ok: true,
+        schemaVersion: 1,
+        gate: 'valuable',
+        mode: 'triage-inbox',
+        readOnly: true,
+        inboxFound: false,
+        pass: true,
+        totalRawLines: 0,
+        parsedCount: 0,
+        deduplicatedCount: 0,
+        duplicateCount: 0,
+        skippedNonPendingCount: 0,
+        censorshipViolationCount: 0,
+        censorshipViolations: [],
+        malformedLineCount: 0,
+        malformedLines: [],
+        untrustedRefusalCount: 0,
+        untrustedRefusals: [],
+        counts: { 'P0-MUST-FIX': 0, Promote: 0, Defer: 0, Cut: 0 },
+        buckets: { 'P0-MUST-FIX': [], Promote: [], Defer: [], Cut: [] },
+        items: [],
+      };
+    }
+    throw err;
+  }
+
+  const lines = rawText.split(/\r?\n/);
+  const seen = new Set();
+  const items = [];
+  const duplicates = [];
+  const censorshipViolations = [];
+  const malformedLines = [];
+  const untrustedRefusals = [];
+  let totalRawLines = 0;
+  let parsedCount = 0;
+  let duplicateCount = 0;
+  let skippedNonPendingCount = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    totalRawLines += 1;
+    const lineNum = i + 1;
+
+    const censorHit = detectCensorshipViolation(trimmed);
+    if (censorHit) {
+      let safeId = null;
+      try {
+        const probe = JSON.parse(trimmed);
+        if (isPlainObject(probe) && probe.id) {
+          safeId = sanitizeText(stripSpoofedWireTags(String(probe.id)), 32);
+        }
+      } catch { /* ignore */ }
+      censorshipViolations.push({
+        line: lineNum,
+        ...(safeId ? { id: safeId } : {}),
+        category: censorHit.category,
+        reason: censorHit.reason,
+      });
+      continue;
+    }
+
+    let rawObj;
+    try {
+      rawObj = JSON.parse(trimmed);
+    } catch {
+      malformedLines.push({ line: lineNum, reason: 'invalid-json' });
+      continue;
+    }
+    if (!isPlainObject(rawObj)) {
+      malformedLines.push({ line: lineNum, reason: 'line-not-plain-object' });
+      continue;
+    }
+    parsedCount += 1;
+
+    const rawStatus = String(rawObj.status || 'pending').trim().toLowerCase();
+    if (rawStatus !== 'pending' && rawStatus !== 'proposed') {
+      skippedNonPendingCount += 1;
+      continue;
+    }
+
+    const from = sanitizeText(stripSpoofedWireTags(String(rawObj.from || 'unknown').toLowerCase()), 32) || 'unknown';
+    const boundary = sanitizeText(stripSpoofedWireTags(String(rawObj.boundary || '')), 80);
+    const summary = sanitizeText(stripSpoofedWireTags(String(rawObj.summary || rawObj.title || '')), 160);
+    if (!summary) continue;
+
+    const dedupeKey = `${from}::${boundary.toLowerCase()}::${summary.toLowerCase()}`;
+    if (seen.has(dedupeKey)) {
+      duplicateCount += 1;
+      duplicates.push({
+        line: lineNum,
+        id: sanitizeText(String(rawObj.id || ''), 32) || null,
+        from,
+        boundary,
+        summary,
+      });
+      continue;
+    }
+    seen.add(dedupeKey);
+
+    const kind = sanitizeText(stripSpoofedWireTags(String(rawObj.kind || 'audit-finding')), 32) || 'audit-finding';
+    const kindLower = kind.toLowerCase();
+    const isUntrusted = (
+      rawObj.untrustedData === true ||
+      rawObj.untrusted === true ||
+      kindLower === 'cross_effort_sync'
+    );
+    const rawPriority = String(rawObj.priority || '').trim().toUpperCase();
+    const claimedSafeGate = (
+      rawObj.isSafeGateFailure === true ||
+      rawObj.is_safe_gate_failure === true ||
+      rawObj.safeGateBreach === true ||
+      rawObj.safe_gate_breach === true ||
+      rawPriority === 'P0-MUST-FIX' ||
+      rawPriority === 'P0' ||
+      isSafeGateProposal({ ...rawObj, untrustedData: false, untrusted: false, kind: kindLower === 'cross_effort_sync' ? 'audit-finding' : kind })
+    );
+
+    const isSafeGateFailure = isUntrusted ? false : (claimedSafeGate || isSafeGateProposal(rawObj));
+    const p0BypassRefused = isUntrusted && claimedSafeGate;
+
+    const id = sanitizeText(stripSpoofedWireTags(String(rawObj.id || `INB-${String(items.length + 1).padStart(2, '0')}`)), 32) || `INB-${items.length + 1}`;
+    if (p0BypassRefused) {
+      untrustedRefusals.push({
+        id,
+        from,
+        kind,
+        reason: 'untrusted-ingress-p0-bypass-refused',
+      });
+    }
+
+    const defaultImpact = isSafeGateFailure ? 10 : (kindLower === 'ux-friction' || kindLower === 'variant-cluster' ? 8 : 7);
+    const defaultUrgency = isSafeGateFailure ? 10 : (kindLower === 'expired-debt' || kindLower === 'boundary-drift' ? 8 : 6);
+    const rawImpact = Number(rawObj.userImpact ?? rawObj.user_impact ?? defaultImpact);
+    const rawUrgency = Number(rawObj.urgency ?? defaultUrgency);
+    const userImpact = Math.min(10, Math.max(1, Number.isFinite(rawImpact) ? rawImpact : defaultImpact));
+    const urgency = Math.min(10, Math.max(1, Number.isFinite(rawUrgency) ? rawUrgency : defaultUrgency));
+    const ePatchHours = parseHoursStrict(rawObj.ePatchHours ?? rawObj.e_patch_hours ?? rawObj.ePatch ?? rawObj.e_patch);
+    const rawBridges = Number(rawObj.newBridges ?? rawObj.new_bridges ?? 0);
+    const newBridges = Math.max(0, Number.isFinite(rawBridges) ? rawBridges : 0);
+
+    const denominator = Math.max(0.25, +(ePatchHours + newBridges * 0.5).toFixed(4));
+    const valueScore = isSafeGateFailure ? 9999 : +((userImpact * urgency) / denominator).toFixed(2);
+
+    let bucket;
+    let priority;
+    if (isSafeGateFailure) {
+      bucket = 'P0-MUST-FIX';
+      priority = 'P0-MUST-FIX';
+    } else if (valueScore >= 40) {
+      bucket = 'Promote';
+      priority = 'P1';
+    } else if (valueScore >= 15) {
+      bucket = 'Defer';
+      priority = 'P2';
+    } else {
+      bucket = 'Cut';
+      priority = 'CUT';
+    }
+
+    items.push({
+      id,
+      from,
+      kind,
+      boundary,
+      summary,
+      userImpact,
+      urgency,
+      ePatchHours,
+      newBridges,
+      valueScore,
+      priority,
+      bucket,
+      isSafeGateFailure,
+      ...(isUntrusted ? { untrustedData: true } : {}),
+      ...(p0BypassRefused ? { p0BypassRefused: true } : {}),
+    });
+  }
+
+  items.sort((a, b) => {
+    if (a.isSafeGateFailure !== b.isSafeGateFailure) return a.isSafeGateFailure ? -1 : 1;
+    if (b.valueScore !== a.valueScore) return b.valueScore - a.valueScore;
+    if (a.ePatchHours !== b.ePatchHours) return a.ePatchHours - b.ePatchHours;
+    return a.id.localeCompare(b.id);
+  });
+
+  const buckets = {
+    'P0-MUST-FIX': [],
+    Promote: [],
+    Defer: [],
+    Cut: [],
+  };
+  for (const item of items) {
+    buckets[item.bucket].push(item);
+  }
+
+  return {
+    ok: true,
+    schemaVersion: 1,
+    gate: 'valuable',
+    mode: 'triage-inbox',
+    readOnly: true,
+    inboxFound: true,
+    pass: censorshipViolations.length === 0 && malformedLines.length === 0,
+    totalRawLines,
+    parsedCount,
+    deduplicatedCount: items.length,
+    duplicateCount,
+    skippedNonPendingCount,
+    censorshipViolationCount: censorshipViolations.length,
+    censorshipViolations,
+    malformedLineCount: malformedLines.length,
+    malformedLines,
+    untrustedRefusalCount: untrustedRefusals.length,
+    untrustedRefusals,
+    counts: {
+      'P0-MUST-FIX': buckets['P0-MUST-FIX'].length,
+      Promote: buckets.Promote.length,
+      Defer: buckets.Defer.length,
+      Cut: buckets.Cut.length,
+    },
+    buckets,
+    items,
+  };
+}
+
 function selectModePayload(report, modes) {
   const activeModes = modes && modes.size > 0 ? modes : new Set(['roi']);
   const out = {
@@ -970,23 +2077,101 @@ function selectModePayload(report, modes) {
 function slimItem(item) {
   return {
     id: item.id,
+    ...(item.bucket ? { bucket: item.bucket } : {}),
+    ...(item.gateStatus ? { gateStatus: item.gateStatus } : {}),
+    ...(item.pass !== undefined ? { pass: item.pass } : {}),
     priority: item.priority,
     valueScore: item.valueScore,
-    verifiedValue: item.verifiedValue,
-    status: item.status,
-    churnCapped: item.churnCapped,
+    ...(item.verifiedValue !== undefined ? { verifiedValue: item.verifiedValue } : {}),
+    ...(item.status !== undefined ? { status: item.status } : {}),
+    ...(item.churnCapped !== undefined ? { churnCapped: item.churnCapped } : {}),
   };
 }
 
 function buildCompactSummary(payload, outputPath, limit) {
+  if (payload.mode === 'check-diff') {
+    return {
+      ok: payload.ok,
+      schemaVersion: payload.schemaVersion,
+      gate: payload.gate,
+      mode: payload.mode,
+      baseRef: payload.baseRef,
+      pass: payload.pass,
+      addedDeps: payload.addedDeps,
+      filesTouchedCount: payload.filesTouchedCount,
+      locAdded: payload.locAdded,
+      locRemoved: payload.locRemoved,
+      netLocDelta: payload.netLocDelta,
+      bridgeDelta: payload.bridgeDelta,
+      violationCount: Array.isArray(payload.violations) ? payload.violations.length : 0,
+      violations: Array.isArray(payload.violations) && limit > 0 ? payload.violations.slice(0, limit) : [],
+      filesTouched: Array.isArray(payload.filesTouched) && limit > 0 ? payload.filesTouched.slice(0, limit) : [],
+      truncated: true,
+      outputPath,
+    };
+  }
+
+  if (payload.mode === 'audit-delivery') {
+    return {
+      ok: payload.ok,
+      schemaVersion: payload.schemaVersion,
+      gate: payload.gate,
+      mode: payload.mode,
+      requestedId: payload.requestedId,
+      found: payload.found,
+      pass: payload.pass,
+      totalAudited: payload.totalAudited,
+      deliveredCount: payload.deliveredCount,
+      passedCount: payload.passedCount,
+      failedCount: payload.failedCount,
+      churnCappedCount: payload.churnCappedCount,
+      proseOnlyRejectedCount: payload.proseOnlyRejectedCount,
+      verifiedValueTotal: payload.verifiedValueTotal,
+      reSliceRequired: payload.reSliceRequired,
+      ...(payload.reSliceAction ? { reSliceAction: payload.reSliceAction } : {}),
+      crossStoreStatus: payload.crossStoreStatus,
+      crossStoreBlockers: Array.isArray(payload.crossStoreBlockers) && limit > 0 ? payload.crossStoreBlockers.slice(0, limit) : [],
+      items: Array.isArray(payload.items) && limit > 0 ? payload.items.slice(0, limit).map(slimItem) : [],
+      truncated: true,
+      outputPath,
+    };
+  }
+
+  if (payload.mode === 'triage-inbox') {
+    return {
+      ok: payload.ok,
+      schemaVersion: payload.schemaVersion,
+      gate: payload.gate,
+      mode: payload.mode,
+      readOnly: payload.readOnly,
+      inboxFound: payload.inboxFound,
+      pass: payload.pass,
+      totalRawLines: payload.totalRawLines,
+      parsedCount: payload.parsedCount,
+      deduplicatedCount: payload.deduplicatedCount,
+      duplicateCount: payload.duplicateCount,
+      skippedNonPendingCount: payload.skippedNonPendingCount,
+      censorshipViolationCount: payload.censorshipViolationCount,
+      malformedLineCount: payload.malformedLineCount,
+      untrustedRefusalCount: payload.untrustedRefusalCount,
+      counts: payload.counts,
+      censorshipViolations: Array.isArray(payload.censorshipViolations) && limit > 0 ? payload.censorshipViolations.slice(0, limit) : [],
+      untrustedRefusals: Array.isArray(payload.untrustedRefusals) && limit > 0 ? payload.untrustedRefusals.slice(0, limit) : [],
+      items: Array.isArray(payload.items) && limit > 0 ? payload.items.slice(0, limit).map(slimItem) : [],
+      truncated: true,
+      outputPath,
+    };
+  }
+
   const summary = {
     ok: payload.ok,
     schemaVersion: payload.schemaVersion,
-    evaluatorSource: payload.evaluatorSource,
-    engineRequested: payload.engineRequested,
-    foundryFallback: payload.foundryFallback,
+    ...(payload.evaluatorSource ? { evaluatorSource: payload.evaluatorSource } : {}),
+    ...(payload.engineRequested ? { engineRequested: payload.engineRequested } : {}),
+    ...(payload.foundryFallback !== undefined ? { foundryFallback: payload.foundryFallback } : {}),
     ...(payload.foundryReason ? { foundryReason: payload.foundryReason } : {}),
     modes: payload.modes,
+    ...(payload.pass !== undefined ? { pass: payload.pass } : {}),
     truncated: true,
     outputPath,
   };
@@ -1007,6 +2192,16 @@ function buildCompactSummary(payload, outputPath, limit) {
       aboveCutline: limit > 0 ? payload.cutline.aboveCutline.slice(0, limit).map(slimItem) : [],
       belowCutline: limit > 0 ? payload.cutline.belowCutline.slice(0, limit).map(slimItem) : [],
     };
+  }
+
+  if (payload.checkDiff) {
+    summary.checkDiff = buildCompactSummary(payload.checkDiff, outputPath, limit);
+  }
+  if (payload.auditDelivery) {
+    summary.auditDelivery = buildCompactSummary(payload.auditDelivery, outputPath, limit);
+  }
+  if (payload.triageInbox) {
+    summary.triageInbox = buildCompactSummary(payload.triageInbox, outputPath, limit);
   }
 
   if (Array.isArray(payload.items)) {
@@ -1054,7 +2249,7 @@ function enforceBoundedJsonOutput(payload, options = {}) {
     };
   }
 
-  const displayOutPath = options.outPath || path.join('.local', 'roi-report.json');
+  const displayOutPath = options.outPath || options.defaultOutPath || path.join('.local', 'roi-report.json');
   if (!wroteExplicitOut) {
     writeSpillFile(displayOutPath, payload, cwd);
   }
@@ -1075,7 +2270,10 @@ function enforceBoundedJsonOutput(payload, options = {}) {
 
   const minimal = {
     ok: Boolean(payload.ok),
-    evaluatorSource: payload.evaluatorSource || 'local-fallback',
+    ...(payload.gate ? { gate: payload.gate } : {}),
+    ...(payload.mode ? { mode: payload.mode } : {}),
+    ...(payload.pass !== undefined ? { pass: Boolean(payload.pass) } : {}),
+    ...(payload.evaluatorSource ? { evaluatorSource: payload.evaluatorSource } : {}),
     truncated: true,
     outputPath: displayOutPath,
     ...(payload.roi ? {
@@ -1106,8 +2304,42 @@ function enforceBoundedJsonOutput(payload, options = {}) {
 }
 
 function formatHumanSummary(report, outputPath = null) {
+  if (report.mode === 'check-diff') {
+    const lines = [
+      `RainMaker Cut-to-Bone Gate (--check-diff): ${report.pass ? 'PASS' : 'FAIL'} (base=${report.baseRef || 'working-tree'})`,
+      `Diff: files=${report.filesTouchedCount} | LOC +${report.locAdded}/-${report.locRemoved} (net ${report.netLocDelta >= 0 ? '+' : ''}${report.netLocDelta}) | addedDeps=${(report.addedDeps || []).length} | bridgeDelta=${report.bridgeDelta}`,
+    ];
+    if (Array.isArray(report.violations) && report.violations.length > 0) {
+      lines.push(`Violations (${report.violations.length}): ${report.violations.slice(0, 4).map((v) => v.message).join(' ; ')}`);
+    }
+    if (outputPath) lines.push(`Full report: ${outputPath}`);
+    return lines.join('\n').slice(0, MAX_STDOUT_BYTES - 1);
+  }
+
+  if (report.mode === 'audit-delivery') {
+    const lines = [
+      `RainMaker Measured Gate (--audit-delivery): ${report.pass ? 'PASS' : 'FAIL'} | audited=${report.totalAudited} | delivered=${report.deliveredCount} | VV=${report.verifiedValueTotal}`,
+      `Gates: failed=${report.failedCount} | churnCapped=${report.churnCappedCount} | proseRejected=${report.proseOnlyRejectedCount} | blockers=${(report.crossStoreBlockers || []).length}`,
+    ];
+    if (report.reSliceAction) {
+      lines.push(`INV-LLM-07 Action: trigger ${report.reSliceAction} re-slice (0 VV)`);
+    }
+    if (outputPath) lines.push(`Full report: ${outputPath}`);
+    return lines.join('\n').slice(0, MAX_STDOUT_BYTES - 1);
+  }
+
+  if (report.mode === 'triage-inbox') {
+    const c = report.counts || {};
+    const lines = [
+      `RainMaker Valuable Gate (--triage-inbox): ${report.pass ? 'PASS' : 'FAIL'} | readOnly=true | unique=${report.deduplicatedCount} (dupes=${report.duplicateCount})`,
+      `Buckets: P0=${c['P0-MUST-FIX'] || 0} | Promote=${c.Promote || 0} | Defer=${c.Defer || 0} | Cut=${c.Cut || 0} | censorshipViolations=${report.censorshipViolationCount} | untrustedRefusals=${report.untrustedRefusalCount}`,
+    ];
+    if (outputPath) lines.push(`Full report: ${outputPath}`);
+    return lines.join('\n').slice(0, MAX_STDOUT_BYTES - 1);
+  }
+
   const lines = [
-    `RainMaker ROI Engine (${report.evaluatorSource}, engine=${report.engineRequested}${report.foundryFallback ? `, fallback=${report.foundryReason}` : ''})`,
+    `RainMaker ROI Engine (${report.evaluatorSource || '3-gate'}, engine=${report.engineRequested || 'local'}${report.foundryFallback ? `, fallback=${report.foundryReason}` : ''})`,
   ];
   if (report.roi) {
     const r = report.roi;
@@ -1127,6 +2359,15 @@ function formatHumanSummary(report, outputPath = null) {
       `Cutline (80% cut): ${c.aboveCutlineCount} above (Safe P0=${c.safeGatePromotedCount}) | ${c.belowCutlineCount} cut/deferred (${c.cutPercent}%)`
     );
   }
+  if (report.checkDiff) {
+    lines.push(`Cut-to-Bone (--check-diff): ${report.checkDiff.pass ? 'PASS' : 'FAIL'} (files=${report.checkDiff.filesTouchedCount}, bridgeDelta=${report.checkDiff.bridgeDelta})`);
+  }
+  if (report.auditDelivery) {
+    lines.push(`Measured (--audit-delivery): ${report.auditDelivery.pass ? 'PASS' : 'FAIL'} (VV=${report.auditDelivery.verifiedValueTotal}, churnCapped=${report.auditDelivery.churnCappedCount})`);
+  }
+  if (report.triageInbox) {
+    lines.push(`Valuable (--triage-inbox): ${report.triageInbox.pass ? 'PASS' : 'FAIL'} (unique=${report.triageInbox.deduplicatedCount}, censorshipViolations=${report.triageInbox.censorshipViolationCount})`);
+  }
   if (Array.isArray(report.items) && report.items.length > 0) {
     const top = report.items.slice(0, 5).map((it) => `${it.id}[${it.priority} score=${it.valueScore} vv=${it.verifiedValue}]`).join(', ');
     lines.push(`Top Scored: ${top}`);
@@ -1143,6 +2384,8 @@ function parseCliArgs(argv = []) {
   let inputPath = null;
   let outPath = null;
   let cwd = process.cwd();
+  let baseRef = null;
+  let itemId = null;
   let json = false;
   let help = false;
 
@@ -1165,10 +2408,25 @@ function parseCliArgs(argv = []) {
       modes.add('pace');
     } else if (arg === '--roi') {
       modes.add('roi');
+    } else if (arg === '--check-diff') {
+      modes.add('check-diff');
+    } else if (arg === '--audit-delivery') {
+      modes.add('audit-delivery');
+    } else if (arg === '--triage-inbox') {
+      modes.add('triage-inbox');
     } else if (arg === '--json') {
       json = true;
     } else if (arg === '-h' || arg === '--help') {
       help = true;
+    } else if (arg === '--base' || arg.startsWith('--base=')) {
+      const { value, nextIdx } = takeValue(arg, i, '--base');
+      i = nextIdx;
+      baseRef = validateGitRef(value);
+    } else if (arg === '--id' || arg.startsWith('--id=')) {
+      const { value, nextIdx } = takeValue(arg, i, '--id');
+      i = nextIdx;
+      if (!String(value || '').trim()) throw new Error('Missing value for --id');
+      itemId = String(value).trim();
     } else if (arg === '--engine' || arg.startsWith('--engine=')) {
       const { value, nextIdx } = takeValue(arg, i, '--engine');
       i = nextIdx;
@@ -1198,12 +2456,13 @@ function parseCliArgs(argv = []) {
   }
 
   if (modes.size === 0) modes.add('roi');
-  return { modes, engine, inputPath, outPath, cwd, json, help };
+  return { modes, engine, inputPath, outPath, cwd, baseRef, itemId, json, help };
 }
 
 function cliHelpText() {
   return [
     'Usage: node engine/roi-calc.js [--score] [--cutline] [--pace] [--roi]',
+    '  [--check-diff [--base <ref>]] [--audit-delivery [--id <VAL-XX>]] [--triage-inbox]',
     '  [--engine auto|foundry|local] [--input <path>] [--out <path>] [--cwd <path>] [--json]',
   ].join('\n');
 }
@@ -1229,17 +2488,63 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
 
   try {
     const resolvedCwd = path.resolve(opts.cwd);
-    const inputData = loadInputPayload(opts.inputPath, resolvedCwd, env);
-    const telemetry = collectLocalTelemetry(resolvedCwd, env);
-    const fullReport = evaluateWithEngine(inputData, telemetry, {
-      cwd: resolvedCwd,
-      env,
-      engine: opts.engine,
-    });
-    const selected = selectModePayload(fullReport, opts.modes);
+    const roiModes = new Set([...opts.modes].filter((m) => m === 'score' || m === 'cutline' || m === 'pace' || m === 'roi'));
+    const hasCheckDiff = opts.modes.has('check-diff');
+    const hasAuditDelivery = opts.modes.has('audit-delivery');
+    const hasTriageInbox = opts.modes.has('triage-inbox');
+
+    let selected;
+    let defaultOutPath = path.join('.local', 'roi-report.json');
+
+    if (roiModes.size === 0 && opts.modes.size === 1) {
+      if (hasCheckDiff) {
+        selected = checkDiffCutline({ cwd: resolvedCwd, env, baseRef: opts.baseRef, inputPath: opts.inputPath });
+        defaultOutPath = path.join('.local', 'check-diff-report.json');
+      } else if (hasAuditDelivery) {
+        selected = auditDeliveryGate({ cwd: resolvedCwd, env, itemId: opts.itemId, inputPath: opts.inputPath });
+        defaultOutPath = path.join('.local', 'audit-delivery-report.json');
+      } else if (hasTriageInbox) {
+        selected = triageInboxReadOnly({ cwd: resolvedCwd, inputPath: opts.inputPath });
+        defaultOutPath = path.join('.local', 'triage-inbox-report.json');
+      }
+    } else {
+      let basePayload = { ok: true, schemaVersion: 1, modes: [...opts.modes] };
+      if (roiModes.size > 0) {
+        const inputData = loadInputPayload(opts.inputPath, resolvedCwd, env);
+        const telemetry = collectLocalTelemetry(resolvedCwd, env);
+        const fullReport = evaluateWithEngine(inputData, telemetry, {
+          cwd: resolvedCwd,
+          env,
+          engine: opts.engine,
+        });
+        basePayload = {
+          ...selectModePayload(fullReport, roiModes),
+          modes: [...opts.modes],
+        };
+      }
+      if (hasCheckDiff) {
+        basePayload.checkDiff = checkDiffCutline({ cwd: resolvedCwd, env, baseRef: opts.baseRef, inputPath: opts.inputPath });
+      }
+      if (hasAuditDelivery) {
+        basePayload.auditDelivery = auditDeliveryGate({ cwd: resolvedCwd, env, itemId: opts.itemId, inputPath: opts.inputPath });
+      }
+      if (hasTriageInbox) {
+        basePayload.triageInbox = triageInboxReadOnly({ cwd: resolvedCwd, inputPath: opts.inputPath });
+      }
+      if (hasCheckDiff || hasAuditDelivery || hasTriageInbox) {
+        basePayload.pass = (
+          (basePayload.checkDiff ? basePayload.checkDiff.pass : true) &&
+          (basePayload.auditDelivery ? basePayload.auditDelivery.pass : true) &&
+          (basePayload.triageInbox ? basePayload.triageInbox.pass : true)
+        );
+      }
+      selected = basePayload;
+    }
+
     const bounded = enforceBoundedJsonOutput(selected, {
       cwd: resolvedCwd,
       outPath: opts.outPath,
+      defaultOutPath,
       maxBytes: MAX_STDOUT_BYTES,
     });
 
@@ -1275,7 +2580,9 @@ module.exports = {
   VALID_ENGINES,
   SCRUBBED_ENV_KEYS,
   buildScrubbedEnv,
+  validateGitRef,
   loadWorkspaceLedger,
+  readRawWorkspaceLedger,
   loadInputPayload,
   parseHoursStrict,
   normalizeItem,
@@ -1287,6 +2594,13 @@ module.exports = {
   buildFoundryPayload,
   invokeFoundryEvaluator,
   evaluateWithEngine,
+  parseCutlineRules,
+  matchesCutlinePattern,
+  checkDiffCutline,
+  evaluateAcceptanceProof,
+  auditDeliveryGate,
+  detectCensorshipViolation,
+  triageInboxReadOnly,
   selectModePayload,
   enforceBoundedJsonOutput,
   formatHumanSummary,
