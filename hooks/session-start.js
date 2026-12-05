@@ -6,7 +6,8 @@ const _act = require('./activation');
 //   - Non-leader peers defer (0 bytes) and hydrate on demand via UserPromptSubmit when relevant.
 // In Singleton mode (or CREW_SOLO_PERSONA=rainmaker), loads immediately.
 
-const { readInput, readLevel, writeLevel, defaultPersona, stateDir, emitContext, rules, defaultLevel, formatToolingContext } = require('./lib');
+const { readInput, readLevel, writeLevel, defaultPersona, stateDir, emitContext, rules, defaultLevel } = require('./lib');
+const { formatToolingContext } = require('./tooling');
 const {
   detectCrewEnsemble,
   formatEnsembleRules,
