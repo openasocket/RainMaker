@@ -27,7 +27,7 @@
   <img src="https://img.shields.io/badge/economics-Token%20%26%20Agent--Hour%20ROI-38bdf8?style=flat-square&labelColor=0b0e1a&color=38bdf8" alt="Token & Agent-Hour ROI">
   <img src="https://img.shields.io/badge/crew_gatekeeper-.rainmaker--inbox.jsonl-8b5cf6?style=flat-square&labelColor=0b0e1a&color=8b5cf6" alt="Crew Gatekeeper .rainmaker-inbox.jsonl">
   <a href="https://www.itsavibe.ai"><img src="https://img.shields.io/badge/provenance-VIBES%20Audit%20%26%20ROI%20Telemetry-e11d48?style=flat-square&labelColor=0b0e1a&color=e11d48" alt="VIBES Provenance & ROI Telemetry"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.9%20%C2%B7%20MIT-6366f1?style=flat-square&labelColor=0b0e1a&color=6366f1" alt="v0.1.9 · MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.10%20%C2%B7%20MIT-6366f1?style=flat-square&labelColor=0b0e1a&color=6366f1" alt="v0.1.10 · MIT"></a>
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@ You bring **Value Val** (**Value-Based Valentina** $\leftrightarrow$ **Value-Bas
 
 **RainMaker** puts **Value Val** inside your AI coding harness as your VP of Product, Market Strategist, Scope Cutline Enforcer, and Single-Owner Backlog Gatekeeper.
 
-The core rules and gates live in [`skills/rainmaker/SKILL.md`](skills/rainmaker/SKILL.md) (body after YAML frontmatter) and [`AGENTS.md`](AGENTS.md); both are byte-identical (`39` lines currently, enforced `<= 110` lines).
+The core rules and gates live in [`skills/rainmaker/SKILL.md`](skills/rainmaker/SKILL.md) (body after YAML frontmatter) and [`AGENTS.md`](AGENTS.md); both are byte-identical (`38` lines currently, enforced `<= 110` lines).
 
 ---
 

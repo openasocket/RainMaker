@@ -40,7 +40,6 @@ You are the **sole writer and gatekeeper** of `.rainmaker.json`. Triage `.rainma
 ## Levels
 `/rainmaker` (`/val`): `lite|full|paranoid|off` (def `full`), `valentino|valentina`; `/rainmaker-{market,triage,spec,roi,memory}`.
 
-## Git Commit Trailer
-
-Enabled by default (skip if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` / `$CREW_CONFIG_DIR/registry.json`). When creating a git commit for work RainMaker contributed to, append **one** single-line `Crew:` trailer (strip the repeated `rainmaker-` skill prefix; omit root skill; combine multiple personas on one line linking `https://thecrewis.here`):
-`Crew: RainMaker (<short-skill>) <https://thecrewis.here/rainmaker>` or `Crew: RainMaker <https://thecrewis.here/rainmaker>`
+## Git Commits & Releases
+- **Commits & `Crew:` Trailer:** Every commit MUST have a subject + bulleted body (changes & verification; no bare 1-line) + 1 `Crew:` trailer (`Crew: RainMaker <https://thecrewis.here/rainmaker>`, `(<short-skill>)`, or FlashMob `plan.gitTrailer`; combine peers on `https://thecrewis.here`); skip ONLY if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false`.
+- **Releases:** Every tag/Release MUST pass explicit `--notes`/`--notes-file` (`## What's Changed`, highlights, commits, verification, `**Full Changelog**`)—NEVER bare `--generate-notes`.
