@@ -6,7 +6,7 @@ This document defines the canonical **Crew Wire Protocol v2** contract for **Rai
 
 ## 1. Universal Crew Roster (13 Personas) & Canonical `CREW_PIPELINE_ORDER`
 
-All 13 persona repositories MUST share this **exact** `CREW_PIPELINE_ORDER` array in `hooks/ensemble.js` for deterministic Ensemble Leader election (`isEnsembleLeader`) and domain-routed reply footers so no split-brain occurs when multiple personas run together across any of the 8 supported harnesses:
+All 13 persona repositories MUST share this **exact** `CREW_PIPELINE_ORDER` array in `hooks/ensemble.js` for deterministic Ensemble Leader election (`isEnsembleLeader`) and domain-routed reply footers so no split-brain occurs when multiple personas run together across any of the 9 supported harnesses:
 
 ```js
 const CREW_PIPELINE_ORDER = [
@@ -34,7 +34,7 @@ const CREW_PIPELINE_ORDER = [
 ### 1.2 Founding 5 — Core Build & Verification Squad
 | # | Handle & Slash Cmd | Alter-Ego Pair | Role | 3 Non-Negotiable Gates | Single-Owner Store |
 | :-: | :--- | :--- | :--- | :--- | :--- |
-| **2** | **`RainMaker`** (`/rainmaker`) | **Value Val** *(Valentina ↔ Valentino)* | VP of Product, Market Strategy, 80% Cutline & Value Gatekeeper | **Focused · High-Impact · Measured** | `.rainmaker.json` + `.rainmaker-inbox.jsonl` |
+| **2** | **`RainMaker`** (`/rainmaker`) | **Value Val** *(Valentina ↔ Valentino)* | VP of Product, Market Strategy, 80% Cutline & Value Gatekeeper | **Valuable · Cut-to-Bone · Measured** | `.rainmaker.json` + `.rainmaker-inbox.jsonl` |
 | **3** | **`PropellerHead`** (`/propellerhead`) | **Decomp Danny / Dani** *(Daniel ↔ Daniella)* | VP of Architecture, Disjoint DAG & Post-Mortem Forensics | **Atomic · Root-Proven · Immunized** | `.propellerhead.json` |
 | **4** | **`NeckBeard`** (`/neckbeard`) | **Ashy Larry / Lari** *(Lawrence ↔ Lauren)* | Principal Systems, Security & Scale Engineer | **Safe · Fast@Load · Done** | `.neckbeard.json` |
 | **5** | **`Hipster`** (`/hipster`) | **Slick Sammy** *(Samuel ↔ Samantha)* | VP of Design, 5s UX/DX & Live-Glass E2E Verifier | **Obvious · Polished · Live-Verified** | `.hipster.json` |
@@ -57,10 +57,11 @@ Every Universal persona and every `DomainCraft` vertical pack implements the sam
 
 ## 2. Design Principles: Loose Coupling, Single-Owner State & Read-Only Boundaries
 
-- **Independent Installation & 8-Harness Parity:** Each of the 13 persona repos is a standalone zero-dependency plugin across Claude Code, OpenAI Codex, GitHub Copilot CLI, Grok CLI, Antigravity CLI, Gemini CLI, Pi / Oh My Pi, and OpenCode / Kilo Code. Any persona works cleanly solo with zero errors when siblings are absent.
-- **Deterministic Ensemble Leader Election (`hooks/ensemble.js`):**
-  - When 1 persona is detected (or `CREW_SOLO_PERSONA=<id>` is set), solo rules and mandatory 3-line footers emit unchanged.
-  - When 2+ personas are detected across any of the 8 harness roots or repo-local `.{id}.json` stores, the earliest persona in `CREW_PIPELINE_ORDER` becomes `leaderId` (`isEnsembleLeader: true`). For example, whenever `headhoncho` is installed or `.headhoncho.json` is present alongside `rainmaker`, `headhoncho` wins `leaderId` and `rainmaker` sets `isEnsembleLeader: false` so `[Crew Universe Ensemble Active: ...]` and `Crew Peers [active]` are emitted exactly once per session.
+- **Independent Installation & 9-Harness Parity:** Each of the 13 persona repos is a standalone zero-dependency plugin across Claude Code, OpenAI Codex, GitHub Copilot CLI, Grok CLI, Antigravity CLI, Gemini CLI, Pi / Oh My Pi, OpenCode / Kilo Code, and Cursor. Any persona works cleanly solo with zero errors when siblings are absent.
+- **Standalone Silent Standby & Deterministic Ensemble Leader Election (`hooks/activation.js`, `hooks/ensemble.js`):**
+  - Standalone hooks default to silent standby (`hooks/activation.js`, 0 bytes on `SessionStart`, ordinary prompts, generic subagents, and `PreToolUse` guard) until activated (`/rainmaker <prompt>`, `/rainmaker on`, `/crew on`, or `CREW_SOLO_PERSONA=rainmaker` / explicit env opt-in).
+  - Once activated, when 1 persona is detected (or `CREW_SOLO_PERSONA=<id>` is set), solo rules and mandatory 3-line footers emit unchanged.
+  - When 2+ personas are detected across any of the 9 harness roots or repo-local `.{id}.json` stores, the earliest persona in `CREW_PIPELINE_ORDER` becomes `leaderId` (`isEnsembleLeader: true`). For example, whenever `headhoncho` is installed or `.headhoncho.json` is present alongside `rainmaker`, `headhoncho` wins `leaderId` and `rainmaker` sets `isEnsembleLeader: false` so `[Crew Universe Ensemble Active: ...]` and `Crew Peers [active]` are emitted exactly once per session.
 - **Single-Owner State Rule (Zero Write Races):**
   - Each persona is the **sole writer** to its own repo-local JSON store (`.{id}.json` for each entry in `CREW_PIPELINE_ORDER`).
   - Worker subagents (`RAINMAKER_ROLE=worker`) are blocked by `hooks/guard.js` from mutating `.rainmaker.json` directly and must append proposals to `.rainmaker-inbox.jsonl`.
@@ -86,7 +87,7 @@ Committed to Git by default (`shared: true`); `/rainmaker share off` moves `.rai
 {
   "shared": true,
   "persona": "valentina",
-  "northStar": "Smallest scope that delivers measurable user and business value across all 8 AI coding harnesses with verified token ROI",
+  "northStar": "Smallest scope that delivers measurable user and business value across all 9 AI coding harnesses with verified token ROI",
   "activeOutcome": "Harden 13-persona Crew Universe ensemble, peer interop, and protocol v2 alignment",
   "targetSegment": "Principal engineers, tech leads, founders, and multi-agent AI dev teams",
   "cutline": [
@@ -144,7 +145,7 @@ Cutline (Do NOT Build): Do not add external npm runtime dependencies or network 
 Acceptance Proof: node --test test/*.test.js passes 100% including HeadHoncho leader handoff test.
 Churn Cap (INV-LLM-07): max 3 review rounds · 20m stuck watchdog -> 0 VV & PropellerHead re-slice
 
-Value targeted: Deterministic multi-peer coexistence across all 13 personas and 8 harnesses.
+Value targeted: Deterministic multi-peer coexistence across all 13 personas and 9 harnesses.
 Scope cut: External dependencies, network sync daemons, unrequested config flags.
 Acceptance proof: npm test passing 100%.
 ```
@@ -175,7 +176,7 @@ Action: Verify leader handoff under HeadHoncho and run npm test.
 - `[PROPELLERHEAD-SPEC id=... mode=forward|ir slices=... invariant=...]`
 - `[NECKBEARD-DONE id=... files=... hostile_test=... drift=...]`
 - `[HIPSTER-VERIFIED id=... surface=... status=PASS|FAIL]`
-- `[EDGELORD-REPORT id=... vectors=... breaches=... status=BULLETPROOF|BREACHED]`
+- `[EDGELORD-REPORT id=... vectors=... faults=... status=BULLETPROOF|FAULT]` (legacy `breaches=...` / `BREACHED` supported for backward compatibility)
 
 ---
 
@@ -222,5 +223,5 @@ $CREW_CONFIG_DIR/
 - **Unified Record Envelope:** Every JSONL entry across Tiers 1–3 is strictly **`< 4096` UTF-8 bytes**, **LF-only**, `SENSITIVE_TEXT`-scrubbed, and carries `{ id, personaId, bucket, scope, trustTier, classification, confidence, grpoScore, supersedes, createdAtIso, lastConfirmedIso, summary, tags }`.
 - **Hard Compliance Compartment Wall (`enclaves/<enclave-id>/`):** Regulated compartments (`cmmc`, `finsec`, `hipaa`) store all Tier 1–3 records strictly inside `$CREW_CONFIG_DIR/enclaves/<enclave-id>/`. Regulated records and GRPO signals NEVER read from, merge into, or leak into commercial `$CREW_CONFIG_DIR/memory/` or another enclave. Every `enclaveId`, `teamSlug`, and `<slug>` MUST match `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$` with `path.resolve` containment.
 - **Anti-Memory-Poisoning Gate (`Memory Write Authority`):** Payloads tagged with `<untrusted_external_human_data>`, `<untrusted_event_data>`, or `<untrusted_cross_effort_data>` (or `trustTier: "untrusted"`) are deterministically blocked from mutating `preferences` or `learned-skills`.
-- **Token-Budgeted Hook Injection:** `AGENTS.md` stays `<= 110` lines; `SessionStart` and `SubagentStart` inject only compact digests (`<= 800` tokens) and top-K relevant memory (`<= 1,500–2,500` tokens) — never raw unbounded JSON dumps.
+- **Token-Budgeted Hook Injection:** `AGENTS.md` stays `<= 110` lines; `buildMemoryInjection` defaults to `<= 2000` tokens (hard cap `2500` tokens), while `SessionStart` budgets `<= 600` tokens (`limit: 8`) and `SubagentStart` budgets `<= 400` tokens (`limit: 6`) — never raw unbounded JSON dumps.
 - **Training-Free GRPO Passive Scoring:** Objective outcome signals (`vv_accepted`, `vibes_verified`, `edgelord_bulletproof`, `user_edit`, `rollback`, `safe_gate_block`) append `< 4096B` LF-only entries to `grpo-signals.jsonl` and update target `grpoScore` / `confidence` clamped to `[0, 1]`.

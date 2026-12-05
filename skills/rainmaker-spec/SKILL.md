@@ -23,7 +23,7 @@ Before emitting a spec:
 
 ## 2. Canonical `[RAINMAKER-TASK]` Wire Format
 
-Emit the exact wire envelope defined in `CREW_PROTOCOL.md`, aligned with the **6-Field Zero-Assumption Brief** (`goal`, `filesInScope`, `filesOutOfScope`, `doneWhenCommand`, `budget`, `reviewer`) and **`INV-LLM-07` Churn Caps**:
+Emit the exact wire envelope defined in `CREW_PROTOCOL.md`, aligned with the **6-Field Zero-Assumption Brief** (`goal`, `filesInScope`, `filesOutOfScope`, `doneWhenCommand`, `budget`, `reviewer`) and **`INV-LLM-07` Churn Caps** (`assign=` defaults to the Core Build Squad `propellerhead,neckbeard,hipster,edgelord` and accepts any active 13-Persona Crew persona ID):
 
 ```text
 [RAINMAKER-TASK id=<VAL-XX> priority=<P0|P1|P2> budget=$<usd> assign=propellerhead,neckbeard,hipster,edgelord]

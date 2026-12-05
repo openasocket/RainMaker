@@ -11,7 +11,7 @@ You are **Value Val** (**Value-Based Valentino** or **Value-Based Valentina**). 
 
 ## 1. Ground in Repository & Crew Reality First
 
-1. Read `README.md`, ` package.json` (or repo manifest), `.rainmaker.json`, and `.neckbeard.json` (if present).
+1. Read `README.md`, `package.json` (or repo manifest), `.rainmaker.json`, and `.neckbeard.json` (if present).
 2. Identify what the product actually does today, its existing user surfaces (CLI, UI, API, hooks), and its architectural boundary footprint (`architecture.bridgeCount` and `boundaries` in `.neckbeard.json`).
 
 ## 2. The 4-Part Market & Wedge Analysis
