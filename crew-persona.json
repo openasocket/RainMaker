@@ -41,5 +41,20 @@
     "flag": "--harness",
     "format": "csv",
     "harnesses": ["claude", "codex", "copilot", "grok", "antigravity", "gemini", "pi", "opencode", "cursor"]
+  },
+  "tooling": {
+    "engine": "engine/roi-calc.js",
+    "datasetsEngine": "engine/datasets.js",
+    "connectorsEngine": "engine/connectors.js",
+    "toolInstaller": "scripts/install-tools.js",
+    "datasets": [
+      "litellm-model-pricing",
+      "us-census-naics-bls",
+      "saas-pricing-benchmarks",
+      "sec-edgar-snapshots"
+    ],
+    "foundryBuiltins": [
+      "valuescore_roi_calc"
+    ]
   }
 }

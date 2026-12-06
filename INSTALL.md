@@ -78,6 +78,12 @@ Tooling preferences are persisted under `$XDG_CONFIG_HOME/rainmaker/config.json`
 | `ST_DISABLED` | Installer & hooks | When `1`, forces SlopTimize (`st`) off with zero `st` prefixing |
 | `COPILOT_HOME` | Hooks (`hooks/ensemble.js`) | Overrides default `~/.copilot` root for Crew peer detection (Copilot installation itself is `copilot` CLI-only) |
 
+## On-Demand Engines & Optional Local CLI Tools (`scripts/install-tools.js`)
+
+- **On-demand engines (`engine/`):** `SYNC_ITEMS` and `package.json` `"files"` include `engine/` (`engine/roi-calc.js`, `engine/datasets.js`, `engine/connectors.js`), and `crew-persona.json` advertises them under `"tooling"`. Standby hooks emit `0` bytes; engines load strictly on demand and cap default `--json` stdout at `<= 8 KiB`.
+- **Optional local CLI tools (`jq`, `duckdb`, `gh`):** Strictly user-invoked via `npm run rainmaker:check-tools` (`node scripts/install-tools.js --check`) and `npm run rainmaker:install-tools` (`node scripts/install-tools.js`, supporting `--dry-run`, `--tools`, `--category data|backlog|all`, `--json`). Executes with `shell: false` and a scrubbed child environment (never auto-installed during agent turns).
+- **Offline datasets & read-only connectors:** Benchmark datasets (`litellm-model-pricing`, `us-census-naics-bls`, `saas-pricing-benchmarks`, `sec-edgar-snapshots`) live outside the repo under `$CREW_CONFIG_DIR/datasets/` (`--enclave`-safe); read-only `INV-16` external connector templates live in `templates/mcp-connectors.rainmaker.json`.
+
 ## Optional Crew Spark Automation
 
 To enable scheduled delta-only `.rainmaker-inbox.jsonl` triage and weekly ROI digests, copy `templates/sparks.rainmaker.yaml` into `.crew/sparks.yaml` and manage it with `crew spark`.

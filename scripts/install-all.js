@@ -65,6 +65,7 @@ const SYNC_ITEMS = [
   'skills',
   'hooks',
   'lib',
+  'engine',
   'templates',
   'assets',
   'favicon.ico',
@@ -877,6 +878,27 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
 
   assertNoAncestorSymlinks(claudeRoot, 'Claude config dir');
   assertNoAncestorSymlinks(pluginsRoot, 'Claude plugins dir');
+  const knownMpFile = path.join(pluginsRoot, 'known_marketplaces.json');
+  const installedFile = path.join(pluginsRoot, 'installed_plugins.json');
+  const settingsFile = path.join(claudeRoot, 'settings.json');
+  if (assertNotSymlinkIfExists(settingsFile, 'Claude settings.json')) {
+    const existingSettings = readPlainJsonObjectBounded(settingsFile, MAX_REGISTRY_BYTES, 'Claude settings.json', claudeRoot);
+    if (existingSettings.enabledPlugins !== undefined && !isPlainObject(existingSettings.enabledPlugins)) {
+      throw new Error('Invalid Claude settings.json: "enabledPlugins" must be a plain object');
+    }
+    if (existingSettings.extraKnownMarketplaces !== undefined && !isPlainObject(existingSettings.extraKnownMarketplaces)) {
+      throw new Error('Invalid Claude settings.json: "extraKnownMarketplaces" must be a plain object');
+    }
+  }
+  if (assertNotSymlinkIfExists(knownMpFile, 'Claude known_marketplaces.json')) {
+    readPlainJsonObjectBounded(knownMpFile, MAX_REGISTRY_BYTES, 'Claude known_marketplaces.json', pluginsRoot);
+  }
+  if (assertNotSymlinkIfExists(installedFile, 'Claude installed_plugins.json')) {
+    const existingInstalled = readPlainJsonObjectBounded(installedFile, MAX_REGISTRY_BYTES, 'Claude installed_plugins.json', pluginsRoot);
+    if (existingInstalled.plugins !== undefined && !isPlainObject(existingInstalled.plugins)) {
+      throw new Error('Invalid Claude installed_plugins.json: "plugins" must be a plain object');
+    }
+  }
   fs.mkdirSync(claudeRoot, { recursive: true });
   fs.mkdirSync(pluginsRoot, { recursive: true });
 
@@ -900,7 +922,6 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
   copyTreeFiltered(ROOT, targetCacheDir);
   const prunedClaude = pruneSupersededCacheDirs(cacheParent, version);
 
-  const knownMpFile = path.join(pluginsRoot, 'known_marketplaces.json');
   const known = assertNotSymlinkIfExists(knownMpFile, 'Claude known_marketplaces.json')
     ? readPlainJsonObjectBounded(knownMpFile, MAX_REGISTRY_BYTES, 'Claude known_marketplaces.json', pluginsRoot)
     : {};
@@ -916,7 +937,6 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
     stopDir: pluginsRoot,
   });
 
-  const installedFile = path.join(pluginsRoot, 'installed_plugins.json');
   const data = assertNotSymlinkIfExists(installedFile, 'Claude installed_plugins.json')
     ? readPlainJsonObjectBounded(installedFile, MAX_REGISTRY_BYTES, 'Claude installed_plugins.json', pluginsRoot)
     : { version: 2, plugins: {} };
@@ -942,7 +962,6 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
     stopDir: pluginsRoot,
   });
 
-  const settingsFile = path.join(claudeRoot, 'settings.json');
   const s = assertNotSymlinkIfExists(settingsFile, 'Claude settings.json')
     ? readPlainJsonObjectBounded(settingsFile, MAX_REGISTRY_BYTES, 'Claude settings.json', claudeRoot)
     : {};

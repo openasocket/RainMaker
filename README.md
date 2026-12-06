@@ -138,6 +138,11 @@ Aliases: `/rainmaker`, `/val`, `$rainmaker`, `@rainmaker`, `/valentina`, `/valen
   - `/rainmaker crew` — Inspect active sibling Crew Universe stores in the workspace.
   - `/rainmaker share on` / `/rainmaker share off` — Toggle Git sharing of `.rainmaker.json`.
 
+### On-Demand Deterministic Engines, Offline Datasets & Read-Only Connectors
+
+- **Auto-discovery (`crew-persona.json` `"tooling"`):** Declares relative entrypoints for [`engine/roi-calc.js`](engine/roi-calc.js) (deterministic `ValueScore`, `.rainmaker-inbox.jsonl` triage, diff cutline checks, `INV-LLM-07` churn & tier ROI audits), [`engine/datasets.js`](engine/datasets.js) (offline `--enclave`-safe queries over `litellm-model-pricing`, `us-census-naics-bls`, `saas-pricing-benchmarks`, and `sec-edgar-snapshots`), [`engine/connectors.js`](engine/connectors.js) (`INV-16` read-only external connectors configured via [`templates/mcp-connectors.rainmaker.json`](templates/mcp-connectors.rainmaker.json) and fenced with `<untrusted_external_human_data>`), [`scripts/install-tools.js`](scripts/install-tools.js), and the `valuescore_roi_calc` Foundry builtin.
+- **Zero standby cost:** Standby hooks emit `0` bytes; engines and datasets run strictly on demand and cap default JSON stdout at `<= 8 KiB`.
+
 ---
 
 ## Single-Owner Value Ledger (`.rainmaker.json`), Shared Intake Queue (`.rainmaker-inbox.jsonl`) & Git Sharing
@@ -251,6 +256,14 @@ node scripts/install-all.js
 # opt-in git pull before syncing (explicit --no-pull also supported): node scripts/install-all.js --pull
 # switch Antigravity between 1x skills-first (default) and 4x agents: node scripts/install-all.js --antigravity-mode=skills|agents
 # configure SlopTimize / Graph Nav tooling preference: node scripts/install-all.js --sloptimize=auto --graph-nav=auto
+```
+
+**Optional local CLI tools (`scripts/install-tools.js`, user-invoked only):**
+
+```bash
+npm run rainmaker:check-tools -- --json
+# dry-run or install optional jq, duckdb, gh (shell: false, scrubbed env)
+npm run rainmaker:install-tools -- --dry-run --tools jq,duckdb,gh --json
 ```
 
 **Direct per-harness installs:**
