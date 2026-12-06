@@ -393,6 +393,13 @@ test('3. Cross-platform recipe resolution, --no-sudo, Windows safe invocation, a
     assert.ok(inv.binary.toLowerCase().includes('pwsh') || inv.binary.toLowerCase().includes('powershell'));
     assert.deepStrictEqual(inv.args, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1Shim, 'install', 'jq']);
 
+    const psExeDotExe = path.join(winDir, 'pwsh.exe');
+    fs.writeFileSync(psExeDotExe, '', 'utf8');
+    const scrubbedWinEnv = installer.scrubChildEnv({ Path: winDir, PathExt: '.EXE;.CMD', NODE_OPTIONS: '--evil' });
+    const invMixedCase = installer.resolveWindowsSafeInvocation(cmdShim, ['install', 'jq'], scrubbedWinEnv, { platform: 'win32' });
+    assert.strictEqual(invMixedCase.binary, psExeDotExe);
+    assert.deepStrictEqual(invMixedCase.args, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1Shim, 'install', 'jq']);
+
     const exeInv = installer.resolveWindowsSafeInvocation('C:\\bin\\winget.exe', ['install'], {}, { platform: 'win32' });
     assert.strictEqual(exeInv.binary, 'C:\\bin\\winget.exe');
     assert.deepStrictEqual(exeInv.args, ['install']);

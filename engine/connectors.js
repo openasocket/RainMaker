@@ -39,6 +39,7 @@ const FORBIDDEN_SECRET_PROP_KEYS = new Set([
   'token',
   'apikey',
   'api_key',
+  'xapikey',
   'secret',
   'password',
   'passwd',
@@ -46,6 +47,7 @@ const FORBIDDEN_SECRET_PROP_KEYS = new Set([
   'private_key',
   'accesstoken',
   'access_token',
+  'xaccesstoken',
   'refreshtoken',
   'refresh_token',
   'clientsecret',
@@ -53,8 +55,14 @@ const FORBIDDEN_SECRET_PROP_KEYS = new Set([
   'bearertoken',
   'bearer_token',
   'authorization',
-  'auth_token',
   'authtoken',
+  'auth_token',
+  'xauthtoken',
+  'cookie',
+  'setcookie',
+  'sessiontoken',
+  'xsecret',
+  'xtoken',
 ]);
 
 const READ_ONLY_TOOL_VERBS = new Set([
@@ -84,7 +92,6 @@ const READ_ONLY_SCOPE_TOKENS = new Set([
   'query',
   'fetch',
   'metrics',
-  'public',
 ]);
 
 const MUTATING_TOKENS = new Set([
@@ -173,12 +180,13 @@ const LITERAL_SECRET_REGEXES = [
   /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g,
   /\bnpm_[A-Za-z0-9]{20,}\b/g,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b/g,
-  /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@[^\s/]+/gi,
-  /[?&](?:token|api_key|apikey|secret|access_token|password|auth)=[^&\s]+/gi,
+  /[a-z][a-z0-9+.-]*:\/\/(?:[^/\s:@]+:[^/\s@]+|(?![A-Za-z0-9._-]{1,7}@)[^/\s@]{8,})@[^\s/]+/gi,
+  /[?&](?:token|api[_-]?key|secret|access[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|password|passwd|auth)=(?!\$\{[A-Z][A-Z0-9_]{1,63}\}|\[redacted(?:-secret)?\])[^&\s]+/gi,
 ];
 
 const INLINE_KV_SECRET_RE = /(\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|bearer[_-]?token|client[_-]?secret|private[_-]?key|token|secret|password|passwd)\s*[:=]\s*["']?)(?!\$\{[A-Z][A-Z0-9_]{1,63}\}|\[redacted(?:-secret)?\])([^\s"',;}{)\]]{6,})(["']?)/gi;
 const BEARER_OR_BASIC_LITERAL_RE = /\b(Bearer|Basic)\s+(?!\$\{[A-Z][A-Z0-9_]{1,63}\}|\[redacted(?:-secret)?\])([A-Za-z0-9._~+/=-]{8,})/gi;
+const AUTH_SCHEME_TOKEN_RE = /(^|[:=]\s*)\b(Token|ApiKey)\s+(?!\$\{[A-Z][A-Z0-9_]{1,63}\}|\[redacted(?:-secret)?\])([A-Za-z0-9._~+/=-]{8,})/gi;
 
 // ANSI escape sequences: OSC, DCS/SOS/PM/APC, CSI, 8-bit CSI, and 2-byte ESC sequences.
 const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
@@ -195,8 +203,8 @@ const C0_C1_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
 const NESTED_UNTRUSTED_TAG_RE = /<\s*\/?\s*untrusted_(?:external_human|event|cross_effort)_data(?:\b[^>]*>?|(?=\s|$))/gi;
 
 // Spoofed Crew/RainMaker wire-tag smuggling neutralization.
-const CREW_RAINMAKER_WIRE_TAG_RE = /\[(?:CREW|RAINMAKER|HEADHONCHO|PROPELLERHEAD|NECKBEARD|HIPSTER|EDGELORD|MARKETING|SALES|SUPPORT|LEGAL|DESIGN|FINANCE|OPS)-[A-Z0-9_-]+(?:[\s=][^\]]*)?\]/gi;
-const UPPERCASE_WIRE_TAG_RE = /\[[A-Z]{2,}-[A-Z]{2,}(?:-[A-Z0-9]+)*(?:[\s=][^\]]*)?\]/g;
+const CREW_RAINMAKER_WIRE_TAG_RE = /\[(?:CREW|RAINMAKER|HEADHONCHO|PROPELLERHEAD|NECKBEARD|HIPSTER|EDGELORD|INFRASMITH|STORYTELLER|CLOUTCHASER|USERCHAMP|REDLINE|MEASUREUP|DEALMAKER|MARKETING|SALES|SUPPORT|LEGAL|DESIGN|FINANCE|OPS)-[A-Z0-9_-]+(?:[\s=:][^\]]*)?\]/gi;
+const UPPERCASE_WIRE_TAG_RE = /\[[A-Z]{2,}-[A-Z]{2,}(?:-[A-Z0-9]+)*(?:[\s=:][^\]]*)?\]/g;
 
 function createCodedError(message, code) {
   const err = new Error(message);
@@ -227,8 +235,67 @@ function splitIdentifierTokens(raw) {
     .trim()
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .toLowerCase()
-    .split(/[_.:/\-\s]+/)
+    .split(/[^a-z0-9]+/)
     .filter(Boolean);
+}
+
+function safeErrorValue(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  if (hasLiteralSecretInString(text)) return '[redacted-secret]';
+  return sanitizeText(text, 64);
+}
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+const NETWORK_TRANSPORTS = new Set(['https-readonly', 'https', 'http', 'sse', 'streamable-http', 'ws', 'wss', 'grpc']);
+const NETWORK_ENDPOINT_KEYS = ['url', 'baseUrl', 'endpoint', 'serverUrl', 'host', 'hostname'];
+
+function isLoopbackHost(rawHost) {
+  const host = String(rawHost || '').trim().toLowerCase();
+  if (!host) return false;
+  if (LOOPBACK_HOSTS.has(host)) return true;
+  if (host.startsWith('[')) {
+    const endBracket = host.indexOf(']');
+    if (endBracket !== -1) {
+      return LOOPBACK_HOSTS.has(host.slice(0, endBracket + 1));
+    }
+  }
+  const colonIdx = host.indexOf(':');
+  if (colonIdx !== -1 && host.indexOf(':', colonIdx + 1) === -1) {
+    return LOOPBACK_HOSTS.has(host.slice(0, colonIdx));
+  }
+  return false;
+}
+
+function hasExternalNetworkIndicators(connector) {
+  if (!isPlainObject(connector)) return false;
+  const transport = typeof connector.transport === 'string' ? connector.transport.trim().toLowerCase() : '';
+  if (transport && NETWORK_TRANSPORTS.has(transport)) return true;
+
+  if (Array.isArray(connector.allowedHosts)) {
+    for (const h of connector.allowedHosts) {
+      if (typeof h === 'string' && h.trim() && !isLoopbackHost(h)) {
+        return true;
+      }
+    }
+  }
+
+  for (const key of NETWORK_ENDPOINT_KEYS) {
+    const val = connector[key];
+    if (typeof val !== 'string' || !val.trim()) continue;
+    const trimmed = val.trim();
+    if (trimmed.includes('://')) {
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.hostname && !isLoopbackHost(parsed.hostname)) return true;
+      } catch {
+        return true;
+      }
+    } else if (!isLoopbackHost(trimmed)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function hasLiteralSecretInString(raw) {
@@ -244,10 +311,12 @@ function hasLiteralSecretInString(raw) {
       re.lastIndex = 0;
       if (matched) return true;
     }
-    BEARER_OR_BASIC_LITERAL_RE.lastIndex = 0;
-    const authMatch = BEARER_OR_BASIC_LITERAL_RE.test(text);
-    BEARER_OR_BASIC_LITERAL_RE.lastIndex = 0;
-    if (authMatch) return true;
+    for (const re of [BEARER_OR_BASIC_LITERAL_RE, AUTH_SCHEME_TOKEN_RE, INLINE_KV_SECRET_RE]) {
+      re.lastIndex = 0;
+      const matched = re.test(text);
+      re.lastIndex = 0;
+      if (matched) return true;
+    }
 
     const b64 = findBase64Secret(text);
     if (b64 && b64.kind === 'Base64-encoded secret') return true;
@@ -287,10 +356,11 @@ function scanConfigTree(value, pathLabel, errors, depth = 0) {
         continue;
       }
       const lowerKey = key.toLowerCase();
+      const compactKey = lowerKey.replace(/[-_]/g, '');
       const childPath = `${pathLabel}.${key}`;
       const childVal = value[key];
 
-      if (FORBIDDEN_SECRET_PROP_KEYS.has(lowerKey)) {
+      if (FORBIDDEN_SECRET_PROP_KEYS.has(lowerKey) || FORBIDDEN_SECRET_PROP_KEYS.has(compactKey)) {
         const isNonEmpty = typeof childVal === 'string' ? childVal.trim().length > 0 : childVal !== null && childVal !== undefined;
         if (isNonEmpty) {
           errors.push({
@@ -348,12 +418,14 @@ function validateScopesList(scopes, connectorPath, errors) {
       });
       continue;
     }
-    const norm = scope.trim().toLowerCase();
+    const trimmedScope = scope.trim();
+    const norm = trimmedScope.toLowerCase();
+    const safeScope = safeErrorValue(trimmedScope);
     if (WILDCARD_SCOPES.has(norm) || norm.includes('*')) {
       errors.push({
         code: 'MUTATING_SCOPE_FORBIDDEN',
         path: scopePath,
-        message: `Broad or wildcard scope "${scope.trim()}" is forbidden; declare explicit read-only scopes`,
+        message: `Broad or wildcard scope "${safeScope}" is forbidden; declare explicit read-only scopes`,
       });
       continue;
     }
@@ -363,7 +435,15 @@ function validateScopesList(scopes, connectorPath, errors) {
       errors.push({
         code: 'MUTATING_SCOPE_FORBIDDEN',
         path: scopePath,
-        message: `Mutating or privileged scope "${scope.trim()}" (token "${badToken}") is forbidden under INV-16`,
+        message: `Mutating or privileged scope "${safeScope}" (token "${badToken}") is forbidden under INV-16`,
+      });
+      continue;
+    }
+    if (/[,;|\s]/.test(trimmedScope)) {
+      errors.push({
+        code: 'INVALID_SCOPE',
+        path: scopePath,
+        message: `Scope "${safeScope}" contains illegal delimiter characters`,
       });
       continue;
     }
@@ -372,7 +452,7 @@ function validateScopesList(scopes, connectorPath, errors) {
       errors.push({
         code: 'NON_READONLY_SCOPE',
         path: scopePath,
-        message: `Scope "${scope.trim()}" must explicitly indicate read-only access`,
+        message: `Scope "${safeScope}" must explicitly indicate read-only access`,
       });
     }
   }
@@ -399,6 +479,7 @@ function validateToolsList(tools, fieldName, connectorPath, errors) {
       continue;
     }
     const trimmed = tool.trim();
+    const safeTool = safeErrorValue(trimmed);
     const tokens = splitIdentifierTokens(trimmed);
     if (tokens.length === 0) {
       errors.push({
@@ -413,7 +494,15 @@ function validateToolsList(tools, fieldName, connectorPath, errors) {
       errors.push({
         code: 'MUTATING_TOOL_FORBIDDEN',
         path: toolPath,
-        message: `Mutating tool "${trimmed}" (token "${mutating}") is forbidden under INV-16`,
+        message: `Mutating tool "${safeTool}" (token "${mutating}") is forbidden under INV-16`,
+      });
+      continue;
+    }
+    if (!/^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(trimmed)) {
+      errors.push({
+        code: 'INVALID_TOOL_NAME',
+        path: toolPath,
+        message: `Tool "${safeTool}" contains invalid characters`,
       });
       continue;
     }
@@ -421,7 +510,7 @@ function validateToolsList(tools, fieldName, connectorPath, errors) {
       errors.push({
         code: 'NON_READONLY_TOOL',
         path: toolPath,
-        message: `Tool "${trimmed}" must start with an explicit read-only verb (${[...READ_ONLY_TOOL_VERBS].join(', ')})`,
+        message: `Tool "${safeTool}" must start with an explicit read-only verb (${[...READ_ONLY_TOOL_VERBS].join(', ')})`,
       });
     }
   }
@@ -466,7 +555,7 @@ function validateAuthDescriptor(connector, connectorPath, errors) {
     errors.push({
       code: 'INVALID_AUTH_MODE',
       path: `${connectorPath}.auth.mode`,
-      message: `auth.mode "${mode}" must be one of: ${[...ALLOWED_AUTH_MODES].join(', ')}`,
+      message: `auth.mode "${safeErrorValue(mode)}" must be one of: ${[...ALLOWED_AUTH_MODES].join(', ')}`,
     });
   }
 
@@ -508,12 +597,13 @@ function validateAuthDescriptor(connector, connectorPath, errors) {
 
 function validateHttpMethods(connector, connectorPath, errors) {
   if (connector.method !== undefined) {
-    const m = String(connector.method || '').trim().toUpperCase();
+    const rawM = String(connector.method || '').trim();
+    const m = rawM.toUpperCase();
     if (!ALLOWED_HTTP_METHODS.has(m)) {
       errors.push({
         code: 'MUTATING_METHOD_FORBIDDEN',
         path: `${connectorPath}.method`,
-        message: `HTTP method "${m}" is forbidden; only GET or HEAD is allowed`,
+        message: `HTTP method "${safeErrorValue(rawM)}" is forbidden; only GET or HEAD is allowed`,
       });
     }
   }
@@ -526,12 +616,13 @@ function validateHttpMethods(connector, connectorPath, errors) {
       });
     } else {
       for (let i = 0; i < connector.allowedMethods.length; i += 1) {
-        const m = String(connector.allowedMethods[i] || '').trim().toUpperCase();
+        const rawM = String(connector.allowedMethods[i] || '').trim();
+        const m = rawM.toUpperCase();
         if (!ALLOWED_HTTP_METHODS.has(m)) {
           errors.push({
             code: 'MUTATING_METHOD_FORBIDDEN',
             path: `${connectorPath}.allowedMethods[${i}]`,
-            message: `HTTP method "${m}" is forbidden; only GET or HEAD is allowed`,
+            message: `HTTP method "${safeErrorValue(rawM)}" is forbidden; only GET or HEAD is allowed`,
           });
         }
       }
@@ -539,23 +630,53 @@ function validateHttpMethods(connector, connectorPath, errors) {
   }
 }
 
-function extractConnectorsFromConfig(cfg) {
-  if (Array.isArray(cfg.connectors)) {
-    return cfg.connectors.map((item, idx) => ({
-      connector: item,
-      pathLabel: `connectors[${idx}]`,
-      fallbackId: null,
-    }));
+function extractConnectorsFromConfig(cfg, errors = []) {
+  const entries = [];
+  let sawContainer = false;
+
+  if (cfg.connectors !== undefined) {
+    sawContainer = true;
+    if (!Array.isArray(cfg.connectors)) {
+      errors.push({
+        code: 'INVALID_CONNECTOR_SCHEMA',
+        path: '$.connectors',
+        message: 'connectors must be an array of connector objects',
+      });
+    } else {
+      for (let idx = 0; idx < cfg.connectors.length; idx += 1) {
+        entries.push({
+          connector: cfg.connectors[idx],
+          pathLabel: `connectors[${idx}]`,
+          fallbackId: null,
+        });
+      }
+    }
   }
-  if (isPlainObject(cfg.mcpServers)) {
-    return Object.getOwnPropertyNames(cfg.mcpServers)
-      .filter((k) => !FORBIDDEN_OWN_KEYS.has(k))
-      .map((serverId) => ({
-        connector: cfg.mcpServers[serverId],
-        pathLabel: `mcpServers.${serverId}`,
-        fallbackId: serverId,
-      }));
+
+  if (cfg.mcpServers !== undefined) {
+    sawContainer = true;
+    if (!isPlainObject(cfg.mcpServers)) {
+      errors.push({
+        code: 'INVALID_CONNECTOR_SCHEMA',
+        path: '$.mcpServers',
+        message: 'mcpServers must be a plain object keyed by server ID',
+      });
+    } else {
+      for (const serverId of Object.getOwnPropertyNames(cfg.mcpServers)) {
+        if (FORBIDDEN_OWN_KEYS.has(serverId)) continue;
+        entries.push({
+          connector: cfg.mcpServers[serverId],
+          pathLabel: `mcpServers.${serverId}`,
+          fallbackId: serverId,
+        });
+      }
+    }
   }
+
+  if (sawContainer) {
+    return entries;
+  }
+
   if (
     typeof cfg.id === 'string' ||
     cfg.allowedTools !== undefined ||
@@ -611,13 +732,15 @@ function validateConnectorConfig(cfg, opts = {}) {
     }
   }
 
-  const extracted = extractConnectorsFromConfig(cfg);
+  const extracted = extractConnectorsFromConfig(cfg, errors);
   if (!extracted || extracted.length === 0) {
-    errors.push({
-      code: 'INVALID_CONNECTOR_SCHEMA',
-      path: '$',
-      message: 'Configuration must define non-empty connectors[] or mcpServers{} entries',
-    });
+    if (!errors.some((e) => e.code === 'INVALID_CONNECTOR_SCHEMA')) {
+      errors.push({
+        code: 'INVALID_CONNECTOR_SCHEMA',
+        path: '$',
+        message: 'Configuration must define non-empty connectors[] or mcpServers{} entries',
+      });
+    }
     return {
       ok: false,
       valid: false,
@@ -647,6 +770,7 @@ function validateConnectorConfig(cfg, opts = {}) {
     const id = typeof connector.id === 'string' && connector.id.trim()
       ? connector.id.trim()
       : (typeof fallbackId === 'string' ? fallbackId.trim() : '');
+    const safeId = safeErrorValue(id || pathLabel);
 
     if (!id || !CONNECTOR_ID_RE.test(id)) {
       errors.push({
@@ -658,7 +782,7 @@ function validateConnectorConfig(cfg, opts = {}) {
       errors.push({
         code: 'DUPLICATE_CONNECTOR_ID',
         path: `${pathLabel}.id`,
-        message: `Duplicate connector id "${id}"`,
+        message: `Duplicate connector id "${safeId}"`,
       });
     } else {
       seenIds.add(id);
@@ -668,32 +792,51 @@ function validateConnectorConfig(cfg, opts = {}) {
       errors.push({
         code: 'NON_READONLY_CONNECTOR',
         path: `${pathLabel}.accessMode`,
-        message: `Connector "${id || pathLabel}" must set accessMode="read-only"`,
+        message: `Connector "${safeId}" must set accessMode="read-only"`,
       });
     }
 
     validateAuthDescriptor(connector, pathLabel, errors);
     validateScopesList(connector.scopes, pathLabel, errors);
 
-    const toolField = connector.allowedTools !== undefined ? 'allowedTools' : 'tools';
-    validateToolsList(connector[toolField], toolField, pathLabel, errors);
+    if (connector.allowedTools === undefined && connector.tools === undefined) {
+      validateToolsList(undefined, 'allowedTools', pathLabel, errors);
+    } else {
+      if (connector.allowedTools !== undefined) {
+        validateToolsList(connector.allowedTools, 'allowedTools', pathLabel, errors);
+      }
+      if (connector.tools !== undefined) {
+        validateToolsList(connector.tools, 'tools', pathLabel, errors);
+      }
+    }
     validateHttpMethods(connector, pathLabel, errors);
 
-    const externalNetwork = connector.externalNetwork !== false;
+    const inferredExternal = hasExternalNetworkIndicators(connector);
+    const externalNetwork = connector.externalNetwork !== false || inferredExternal;
+    if (connector.externalNetwork === false && inferredExternal) {
+      errors.push({
+        code: 'INVALID_ENCLAVE_POLICY',
+        path: `${pathLabel}.externalNetwork`,
+        message: `Connector "${safeId}" declares external transport/hosts/URLs and cannot set externalNetwork=false`,
+      });
+    }
     if (externalNetwork && connector.enclaveAllowed === true) {
       errors.push({
         code: 'INVALID_ENCLAVE_POLICY',
         path: `${pathLabel}.enclaveAllowed`,
-        message: `External network connector "${id || pathLabel}" must set enclaveAllowed=false`,
+        message: `External network connector "${safeId}" must set enclaveAllowed=false`,
       });
     }
     if (enclave && (externalNetwork || connector.enclaveAllowed !== true)) {
       errors.push({
         code: 'ENCLAVE_EXTERNAL_CONNECTOR_REFUSED',
         path: pathLabel,
-        message: `External connector "${id || pathLabel}" is refused when --enclave / CREW_ENCLAVE is active`,
+        message: `External connector "${safeId}" is refused when --enclave / CREW_ENCLAVE is active`,
       });
     }
+
+    const toolCount = (Array.isArray(connector.allowedTools) ? connector.allowedTools.length : 0)
+      + (Array.isArray(connector.tools) ? connector.tools.length : 0);
 
     summaries.push({
       id: id || null,
@@ -703,7 +846,7 @@ function validateConnectorConfig(cfg, opts = {}) {
       envVars: connector.auth && Array.isArray(connector.auth.envVars)
         ? connector.auth.envVars
         : (Array.isArray(connector.envVars) ? connector.envVars : []),
-      toolCount: Array.isArray(connector[toolField]) ? connector[toolField].length : 0,
+      toolCount,
       scopeCount: Array.isArray(connector.scopes) ? connector.scopes.length : 0,
     });
   }
@@ -820,12 +963,20 @@ function scrubSecretsInText(rawText) {
     }
   }
 
-  const authMatches = countMatches(text, BEARER_OR_BASIC_LITERAL_RE);
-  if (authMatches > 0) {
-    count += authMatches;
+  const bearerMatches = countMatches(text, BEARER_OR_BASIC_LITERAL_RE);
+  if (bearerMatches > 0) {
+    count += bearerMatches;
     BEARER_OR_BASIC_LITERAL_RE.lastIndex = 0;
     text = text.replace(BEARER_OR_BASIC_LITERAL_RE, '$1 [redacted-secret]');
     BEARER_OR_BASIC_LITERAL_RE.lastIndex = 0;
+  }
+
+  const schemeMatches = countMatches(text, AUTH_SCHEME_TOKEN_RE);
+  if (schemeMatches > 0) {
+    count += schemeMatches;
+    AUTH_SCHEME_TOKEN_RE.lastIndex = 0;
+    text = text.replace(AUTH_SCHEME_TOKEN_RE, (_m, prefix, scheme) => `${prefix || ''}${scheme} [redacted-secret]`);
+    AUTH_SCHEME_TOKEN_RE.lastIndex = 0;
   }
 
   const kvMatches = countMatches(text, INLINE_KV_SECRET_RE);
@@ -881,17 +1032,8 @@ function sliceUtf8Bounded(text, maxBytes) {
   return out;
 }
 
-function fenceUntrustedExternalData(source, rawText, opts = {}) {
-  const safeSource = sanitizeSourceAttr(source);
-  const requestedMax = opts && opts.maxBytes !== undefined ? Number(opts.maxBytes) : DEFAULT_FENCE_MAX_BYTES;
-  const clampedMax = Number.isFinite(requestedMax)
-    ? Math.max(MIN_FENCE_MAX_BYTES, Math.min(HARD_FENCE_MAX_BYTES, Math.floor(requestedMax)))
-    : DEFAULT_FENCE_MAX_BYTES;
-
-  const inputStr = rawText === null || rawText === undefined ? '' : String(rawText);
-  const originalBytes = Buffer.byteLength(inputStr, 'utf8');
-
-  let text = inputStr.replace(/\r\n?/g, '\n');
+function stripUnsafeControls(rawText) {
+  let text = String(rawText || '');
 
   let ansiStripped = 0;
   for (const re of [ANSI_OSC_RE, ANSI_DCS_RE, ANSI_CSI_RE, ANSI_ESC_2BYTE_RE]) {
@@ -924,11 +1066,45 @@ function fenceUntrustedExternalData(source, rawText, opts = {}) {
     text = text.replace(C0_C1_CONTROL_RE, '');
     C0_C1_CONTROL_RE.lastIndex = 0;
   }
-  const controlsStripped = zeroWidthCount + c0c1Count;
+
+  return {
+    text,
+    ansiStripped,
+    bidiStripped,
+    controlsStripped: zeroWidthCount + c0c1Count,
+  };
+}
+
+function fenceUntrustedExternalData(source, rawText, opts = {}) {
+  const safeSource = sanitizeSourceAttr(source);
+  const requestedMax = opts && opts.maxBytes !== undefined && opts.maxBytes !== null
+    ? Number(opts.maxBytes)
+    : DEFAULT_FENCE_MAX_BYTES;
+  const clampedMax = Number.isFinite(requestedMax)
+    ? Math.max(MIN_FENCE_MAX_BYTES, Math.min(HARD_FENCE_MAX_BYTES, Math.floor(requestedMax)))
+    : DEFAULT_FENCE_MAX_BYTES;
+
+  const inputStr = rawText === null || rawText === undefined ? '' : String(rawText);
+  const originalBytes = Buffer.byteLength(inputStr, 'utf8');
+
+  let text = inputStr.replace(/\r\n?/g, '\n');
+
+  const pass1 = stripUnsafeControls(text);
+  text = pass1.text;
+  let ansiStripped = pass1.ansiStripped;
+  let bidiStripped = pass1.bidiStripped;
+  let controlsStripped = pass1.controlsStripped;
 
   const secretResult = scrubSecretsInText(text);
   text = secretResult.text;
   const secretsScrubbed = secretResult.count;
+
+  // Re-strip controls after escape-decoding secret scrub so decoded ANSI/bidi/C0/zero-width chars cannot survive or split tags.
+  const pass2 = stripUnsafeControls(text.replace(/\r\n?/g, '\n'));
+  text = pass2.text;
+  ansiStripped += pass2.ansiStripped;
+  bidiStripped += pass2.bidiStripped;
+  controlsStripped += pass2.controlsStripped;
 
   let tagsNeutralized = 0;
   for (let pass = 0; pass < 8; pass += 1) {
@@ -1046,7 +1222,25 @@ function buildCompactSummary(payload, outputPath, limit) {
   }
   if (typeof payload.fenced === 'string') {
     const previewBudget = limit > 0 ? limit * 512 : 0;
-    summary.fenced = previewBudget > 0 ? sliceUtf8Bounded(payload.fenced, previewBudget) : '';
+    if (previewBudget <= 0) {
+      summary.fenced = '';
+    } else if (Buffer.byteLength(payload.fenced, 'utf8') <= previewBudget) {
+      summary.fenced = payload.fenced;
+    } else {
+      const tag = payload.tag || UNTRUSTED_DATA_TAG;
+      const sourceAttr = sanitizeSourceAttr(payload.source || 'unknown');
+      const openTag = `<${tag} source="${sourceAttr}">\n`;
+      const closeTag = `\n</${tag}>`;
+      const suffix = '\n...[truncated]';
+      const overhead = Buffer.byteLength(openTag, 'utf8') + Buffer.byteLength(suffix, 'utf8') + Buffer.byteLength(closeTag, 'utf8');
+      if (previewBudget > overhead && payload.fenced.startsWith(openTag) && payload.fenced.endsWith(closeTag)) {
+        const inner = payload.fenced.slice(openTag.length, -closeTag.length);
+        const slicedInner = sliceUtf8Bounded(inner, previewBudget - overhead).trimEnd();
+        summary.fenced = `${openTag}${slicedInner}${suffix}${closeTag}`;
+      } else {
+        summary.fenced = '';
+      }
+    }
   }
   if (payload.error) {
     summary.error = sanitizeText(String(payload.error), 200);

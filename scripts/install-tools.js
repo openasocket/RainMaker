@@ -126,10 +126,22 @@ function createCliError(message, exitCode = 2) {
   return err;
 }
 
+function getEnvValue(env, key) {
+  if (!env || typeof env !== 'object') return undefined;
+  if (Object.prototype.hasOwnProperty.call(env, key)) return env[key];
+  const target = key.toUpperCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toUpperCase() === target) return v;
+  }
+  return undefined;
+}
+
 function getHomeDir(env = process.env) {
   const safeEnv = env || {};
-  const home = (typeof safeEnv.HOME === 'string' && safeEnv.HOME.trim())
-    || (typeof safeEnv.USERPROFILE === 'string' && safeEnv.USERPROFILE.trim())
+  const rawHome = getEnvValue(safeEnv, 'HOME');
+  const rawProfile = getEnvValue(safeEnv, 'USERPROFILE');
+  const home = (typeof rawHome === 'string' && rawHome.trim())
+    || (typeof rawProfile === 'string' && rawProfile.trim())
     || os.homedir();
   return home;
 }
@@ -166,7 +178,7 @@ function findExecutable(binName, env = process.env, options = {}) {
   const isWin = platform === 'win32';
   const home = getHomeDir(env);
   const pathSep = isWin ? ';' : ':';
-  const rawDirs = String((env && env.PATH) || '').split(pathSep).filter(Boolean);
+  const rawDirs = String(getEnvValue(env, 'PATH') || '').split(pathSep).filter(Boolean);
   const extraDirs = options.includeDefaultDirs === false
     ? []
     : (isWin
@@ -182,11 +194,11 @@ function findExecutable(binName, env = process.env, options = {}) {
         path.join(home, '.local', 'bin'),
       ]);
   const dirs = [...new Set([...rawDirs, ...extraDirs])];
-  const exts = isWin ? filterWindowsPathext(env && env.PATHEXT) : [''];
+  const exts = isWin ? filterWindowsPathext(getEnvValue(env, 'PATHEXT')) : [''];
 
   for (const dir of dirs) {
     for (const ext of exts) {
-      const candidate = path.join(dir, isWin ? `${binName}${ext}` : binName);
+      const candidate = path.resolve(dir, isWin ? `${binName}${ext}` : binName);
       try {
         const st = fs.statSync(candidate);
         if (!st.isFile()) continue;
