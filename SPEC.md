@@ -118,7 +118,7 @@ RainMaker/
   - Implements **`triageInbox(root)`**:
     - Reads `.rainmaker-inbox.jsonl` proposals deposited by `NeckBeard`, `PropellerHead`, `Hipster`, or `EdgeLord`.
     - Deduplicates by `(from, boundary, summary)` and ranks pending items by `ValueScore`.
-  - Enforces strict censorship (`checkRainmakerJson`): strips and blocks any secrets, URLs (`http://`, `https://`), internal hostnames, IPv4/IPv6 addresses, emails, or absolute local paths (`/Users/...`, `/home/...`).
+  - Enforces strict censorship (`checkRainmakerJson`): strips and blocks any secrets, URLs (`http://`, `https://`), internal hostnames, IPv4/IPv6 addresses, emails, or absolute local paths (OS user-home directory paths).
 
 ### 3.2 `PreToolUse` Gatekeeper Guard (`hooks/guard.js`)
 - Blocks hardcoded secrets (`SECRETS` and `GENERIC_SECRET`, active at both `full` and `paranoid`), `UNSAFE_SHELL` patterns (active at `full` and `paranoid`), and `UNSAFE_CODE` patterns (`paranoid` file writes).
@@ -140,5 +140,5 @@ RainMaker/
 
 1. `npm test` runs `node --test test/*.test.js` across all 9 test suites (`test/activation.test.js`, `test/antigravity-mode.test.js`, `test/cursor.test.js`, `test/graph-nav.test.js`, `test/hardening.test.js`, `test/harness-targeting.test.js`, `test/hooks.test.js`, `test/memory.test.js`, `test/portable.test.js` — 64 tests total) with zero external dependencies and 100% pass rate (zero failures, zero skips).
 2. `AGENTS.md` and `skills/rainmaker/SKILL.md` body after YAML frontmatter are identical (`<= 110` lines).
-3. Zero local paths (`/Users/...`, `/home/...`), zero secrets, and zero retired two-word automation branding in any tracked file.
+3. Zero local paths (OS user-home directory paths), zero secrets, and zero retired two-word automation branding in any tracked file.
 4. Every primary persona/agent instruction file (`AGENTS.md`, `skills/rainmaker/SKILL.md`, `agents/rainmaker.md`, `rules/rainmaker.mdc`, `.github/copilot-instructions.md`, `CREW_PROTOCOL.md`) enforces bulleted commit bodies + single-line `Crew:` trailers (opt-out only via `CREW_GIT_TRAILERS=0` / `"gitTrailers": false`) and explicit written Markdown `--notes`/`--notes-file` release notes (never bare `--generate-notes`).
