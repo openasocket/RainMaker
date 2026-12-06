@@ -1,0 +1,182 @@
+{
+  "schemaVersion": 1,
+  "policy": {
+    "invariant": "INV-16",
+    "readOnlyOnly": true,
+    "allowLiteralSecrets": false,
+    "enclaveAllowed": false,
+    "untrustedDataTag": "untrusted_external_human_data",
+    "defaultFenceMaxBytes": 8192,
+    "hardFenceMaxBytes": 16384,
+    "forbidMemoryBuckets": [
+      "preferences.jsonl",
+      "learned-skills"
+    ]
+  },
+  "connectors": [
+    {
+      "id": "github-issues-discussions",
+      "title": "GitHub Issues & Discussions (Read-Only)",
+      "transport": "mcp",
+      "accessMode": "read-only",
+      "externalNetwork": true,
+      "enclaveAllowed": false,
+      "untrustedHumanData": true,
+      "fenceOutput": true,
+      "allowedHosts": [
+        "api.github.com"
+      ],
+      "auth": {
+        "mode": "env",
+        "required": true,
+        "envVars": [
+          "GITHUB_TOKEN"
+        ]
+      },
+      "scopes": [
+        "public_repo:read",
+        "issues:read",
+        "discussions:read",
+        "pull_requests:read"
+      ],
+      "allowedTools": [
+        "list_issues",
+        "get_issue",
+        "list_issue_comments",
+        "search_issues",
+        "list_discussions",
+        "get_discussion",
+        "list_pull_requests",
+        "get_pull_request"
+      ],
+      "description": "Read-only GitHub issues, discussions, and pull request metadata connector with mandatory untrusted_external_human_data fencing."
+    },
+    {
+      "id": "linear",
+      "title": "Linear Issues & Cycles (Read-Only)",
+      "transport": "mcp",
+      "accessMode": "read-only",
+      "externalNetwork": true,
+      "enclaveAllowed": false,
+      "untrustedHumanData": true,
+      "fenceOutput": true,
+      "allowedHosts": [
+        "api.linear.app"
+      ],
+      "auth": {
+        "mode": "env",
+        "required": true,
+        "envVars": [
+          "LINEAR_API_KEY"
+        ]
+      },
+      "scopes": [
+        "read"
+      ],
+      "allowedTools": [
+        "list_issues",
+        "get_issue",
+        "search_issues",
+        "list_projects",
+        "get_project",
+        "list_cycles",
+        "get_cycle"
+      ],
+      "description": "Read-only Linear issues, projects, and cycles query connector with mandatory untrusted_external_human_data fencing."
+    },
+    {
+      "id": "stripe-mrr-churn",
+      "title": "Stripe MRR & Churn Metrics (Read-Only)",
+      "transport": "mcp",
+      "accessMode": "read-only",
+      "externalNetwork": true,
+      "enclaveAllowed": false,
+      "untrustedHumanData": true,
+      "fenceOutput": true,
+      "allowedHosts": [
+        "api.stripe.com"
+      ],
+      "auth": {
+        "mode": "env",
+        "required": true,
+        "envVars": [
+          "STRIPE_READONLY_KEY"
+        ]
+      },
+      "scopes": [
+        "subscriptions:read",
+        "invoices:read",
+        "metrics:read"
+      ],
+      "allowedTools": [
+        "list_subscriptions",
+        "get_subscription",
+        "list_invoices",
+        "get_invoice",
+        "get_mrr_metrics",
+        "get_churn_metrics"
+      ],
+      "description": "Read-only Stripe subscriptions, invoices, MRR, and churn metrics connector using restricted STRIPE_READONLY_KEY."
+    },
+    {
+      "id": "hn-algolia",
+      "title": "Hacker News Algolia Search (Public Read-Only)",
+      "transport": "https-readonly",
+      "accessMode": "read-only",
+      "externalNetwork": true,
+      "enclaveAllowed": false,
+      "untrustedHumanData": true,
+      "fenceOutput": true,
+      "allowedHosts": [
+        "hn.algolia.com"
+      ],
+      "auth": {
+        "mode": "none",
+        "required": false,
+        "envVars": []
+      },
+      "scopes": [
+        "public:read"
+      ],
+      "allowedTools": [
+        "search_stories",
+        "search_comments",
+        "get_item"
+      ],
+      "description": "Public read-only Hacker News Algolia story and comment search connector with mandatory untrusted_external_human_data fencing."
+    },
+    {
+      "id": "appstore-playstore-reviews",
+      "title": "App Store & Google Play Reviews (Read-Only)",
+      "transport": "https-readonly",
+      "accessMode": "read-only",
+      "externalNetwork": true,
+      "enclaveAllowed": false,
+      "untrustedHumanData": true,
+      "fenceOutput": true,
+      "allowedHosts": [
+        "api.appstoreconnect.apple.com",
+        "androidpublisher.googleapis.com",
+        "itunes.apple.com"
+      ],
+      "auth": {
+        "mode": "env-optional",
+        "required": false,
+        "envVars": [
+          "APPSTORE_CONNECT_READONLY_TOKEN",
+          "GOOGLE_PLAY_READONLY_TOKEN"
+        ]
+      },
+      "scopes": [
+        "reviews:read",
+        "public_feed:read"
+      ],
+      "allowedTools": [
+        "list_appstore_reviews",
+        "list_playstore_reviews",
+        "fetch_public_review_feed"
+      ],
+      "description": "Read-only App Store Connect, Google Play, and public RSS/JSON review feed connector with mandatory untrusted_external_human_data fencing."
+    }
+  ]
+}
