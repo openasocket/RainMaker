@@ -56,8 +56,8 @@ test('hook file split and host adapter manifests', () => {
     '.cursor-plugin/marketplace.json metadata.version must match package.json'
   );
   const readmeText = readText('README.md');
-  assert.ok(readmeText.includes(`version-v${pkgVersion}%20%C2%B7%20MIT`), 'README.md version badge URL must match package.json');
-  assert.ok(readmeText.includes(`alt="v${pkgVersion} · MIT"`), 'README.md version badge alt text must match package.json');
+  assert.ok(readmeText.includes(`version-v${pkgVersion}%20%C2%B7%20AGPL--3.0`), 'README.md version badge URL must match package.json');
+  assert.ok(readmeText.includes(`alt="v${pkgVersion} · AGPL-3.0"`), 'README.md version badge alt text must match package.json');
   assert.ok(
     readText('scripts/install-all.js').includes(`return '${pkgVersion}';`),
     'scripts/install-all.js fallback version must match package.json'

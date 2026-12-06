@@ -17,7 +17,7 @@ RainMaker/
 ├── INSTALL.md                       # Multi-harness installation & verification guide
 ├── SPEC.md                          # This Maestro build specification
 ├── CREW_PROTOCOL.md                 # 13-Persona Crew Universe v2 wire protocol, Spark & 3-tier memory specification
-├── LICENSE                          # MIT license
+├── LICENSE                          # GNU AGPL-3.0-only license
 ├── favicon.ico                      # Root brand icon
 ├── crew-persona.json                # §4.5 self-describing persona manifest for dynamic Crew registry discovery
 ├── package.json                     # Zero-dependency Node package ("name": "rainmaker")
