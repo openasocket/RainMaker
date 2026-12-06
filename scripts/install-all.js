@@ -432,6 +432,31 @@ function resolveSafeWindowsShim(binPath) {
   return null;
 }
 
+const INSTALLER_SCRUBBED_ENV_KEYS = new Set([
+  'NODE_OPTIONS',
+  'BASH_ENV',
+  'ENV',
+  'PROMPT_COMMAND',
+  'GIT_SSH_COMMAND',
+  'GIT_EXEC_PATH',
+  'GIT_EXTERNAL_DIFF',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_SYSTEM',
+]);
+
+function scrubChildEnv(env = process.env) {
+  const src = env && typeof env === 'object' ? env : {};
+  const clean = {};
+  for (const key of Object.keys(src)) {
+    const upper = key.toUpperCase();
+    if (INSTALLER_SCRUBBED_ENV_KEYS.has(upper) || upper.startsWith('LD_') || upper.startsWith('DYLD_')) continue;
+    clean[key] = src[key];
+  }
+  return clean;
+}
+
 function runCliSafe(binPath, args, env = process.env, timeoutMs = 25000) {
   if (typeof binPath !== 'string' || !binPath || !Array.isArray(args)) {
     return { ok: false, status: -1, stdout: '', stderr: 'invalid command' };
@@ -455,7 +480,7 @@ function runCliSafe(binPath, args, env = process.env, timeoutMs = 25000) {
 
   const res = spawnSync(execBin, execArgs, {
     cwd: ROOT,
-    env,
+    env: scrubChildEnv(env),
     encoding: 'utf8',
     timeout: timeoutMs,
     shell: false,

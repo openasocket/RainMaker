@@ -203,7 +203,9 @@ const SKILL = path.join(__dirname, '..', 'skills', 'rainmaker', 'SKILL.md');
 function rules(level, persona = DEFAULT_PERSONA) {
   let body;
   try {
-    body = fs.readFileSync(SKILL, 'utf8').replace(/\r\n/g, '\n').replace(/^---[\s\S]*?---\s*/, '');
+    body = readRegularFileBounded(SKILL, 65536, 'RainMaker SKILL.md')
+      .replace(/\r\n/g, '\n')
+      .replace(/^---[\s\S]*?---\s*/, '');
   } catch {
     body = 'The smallest scope that delivers measurable user and business value, cuts 80% of speculative ceremony, and holds engineering spend accountable to verified outcomes.';
   }

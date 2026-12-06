@@ -63,6 +63,11 @@ const SCRUBBED_ENV_KEYS = Object.freeze([
   'PROMPT_COMMAND',
   'GIT_SSH_COMMAND',
   'GIT_EXEC_PATH',
+  'GIT_EXTERNAL_DIFF',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_SYSTEM',
 ]);
 const SCRUBBED_ENV_SET = new Set(SCRUBBED_ENV_KEYS);
 
@@ -71,7 +76,7 @@ function buildScrubbedEnv(env = process.env) {
   const clean = {};
   for (const key of Object.keys(src)) {
     const upper = key.toUpperCase();
-    if (SCRUBBED_ENV_SET.has(upper) || upper.startsWith('DYLD_')) continue;
+    if (SCRUBBED_ENV_SET.has(upper) || upper.startsWith('DYLD_') || upper.startsWith('LD_')) continue;
     clean[key] = src[key];
   }
   return clean;
@@ -129,7 +134,7 @@ function readWorkspaceStoreStrictSymlink(filePath, maxBytes, label, stopDir = nu
     return readPlainJsonObjectBounded(filePath, maxBytes, label, stopDir);
   } catch (err) {
     if (err && err.code === 'ENOENT') return null;
-    if (err && /Refusing symlinked|Refusing non-regular|exceeds \d+ bytes/i.test(err.message)) {
+    if (err && (err.code === 'ELOOP' || /Refusing symlinked|Refusing non-regular|exceeds \d+ bytes/i.test(err.message))) {
       throw err;
     }
     if (strictJson) throw err;
@@ -179,8 +184,8 @@ function validateGitRef(ref) {
   if (trimmed.startsWith('-')) {
     throw new Error(`Invalid --base git ref "${trimmed}": leading '-' is not allowed`);
   }
-  if (/[\x00-\x1f\x7f\s]/.test(trimmed) || trimmed.includes('..')) {
-    throw new Error(`Invalid --base git ref "${trimmed}": contains disallowed whitespace, control chars, or '..'`);
+  if (/[\x00-\x1f\x7f\s]/.test(trimmed) || trimmed.includes('..') || trimmed.includes(':')) {
+    throw new Error(`Invalid --base git ref "${trimmed}": contains disallowed whitespace, control chars, '..', or ':'`);
   }
   return trimmed;
 }
@@ -475,13 +480,25 @@ function computeCutlineRankings(scoredItems = [], options = {}) {
   };
 }
 
-function countOpenIncidentsSafe(resolvedCwd) {
+function countOpenIncidentsSafe(resolvedCwd, options = {}) {
+  const strictSymlink = Boolean(options && options.strictSymlink);
+  const isSymlinkError = (err) => Boolean(
+    err && (err.code === 'ELOOP' || /Refusing symlinked|Refusing non-regular|exceeds \d+ bytes/i.test(err.message || ''))
+  );
   const incidentsDir = path.join(resolvedCwd, '.ai-audit', 'incidents');
   try {
     assertNoAncestorSymlinks(incidentsDir, 'incidents directory', resolvedCwd);
     const dirStat = fs.lstatSync(incidentsDir);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return 0;
-  } catch {
+    if (dirStat.isSymbolicLink()) {
+      if (strictSymlink) {
+        throw new Error(`Refusing symlinked incidents directory: ${incidentsDir}`);
+      }
+      return 0;
+    }
+    if (!dirStat.isDirectory()) return 0;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return 0;
+    if (strictSymlink && isSymlinkError(err)) throw err;
     return 0;
   }
 
@@ -495,15 +512,23 @@ function countOpenIncidentsSafe(resolvedCwd) {
   let entries = [];
   try {
     entries = fs.readdirSync(incidentsDir, { withFileTypes: true });
-  } catch {
+  } catch (err) {
+    if (strictSymlink && isSymlinkError(err)) throw err;
     return 0;
   }
 
   for (const ent of entries) {
-    if (!ent.isFile() || ent.name.startsWith('.') || ent.name.endsWith('.tmp')) continue;
+    if (ent.name.startsWith('.') || ent.name.endsWith('.tmp')) continue;
     const fp = path.join(incidentsDir, ent.name);
+    if (ent.isSymbolicLink()) {
+      if (strictSymlink) {
+        throw new Error(`Refusing symlinked incident file: ${fp}`);
+      }
+      continue;
+    }
+    if (!ent.isFile()) continue;
     if (ent.name.endsWith('.jsonl')) {
-      const raw = readTextSafe(fp, MAX_TELEMETRY_BYTES, 'incident JSONL', resolvedCwd);
+      const raw = readTextSafe(fp, MAX_TELEMETRY_BYTES, 'incident JSONL', resolvedCwd, { strict: strictSymlink });
       if (!raw) continue;
       for (const line of raw.split('\n')) {
         const trimmed = line.trim();
@@ -513,7 +538,7 @@ function countOpenIncidentsSafe(resolvedCwd) {
         } catch { /* ignore malformed line */ }
       }
     } else if (ent.name.endsWith('.json')) {
-      const raw = readTextSafe(fp, MAX_TELEMETRY_BYTES, 'incident JSON', resolvedCwd);
+      const raw = readTextSafe(fp, MAX_TELEMETRY_BYTES, 'incident JSON', resolvedCwd, { strict: strictSymlink });
       if (!raw) {
         count += 1;
         continue;
@@ -534,7 +559,9 @@ function countOpenIncidentsSafe(resolvedCwd) {
       try {
         const st = assertNotSymlinkIfExists(fp, 'incident file');
         if (st && st.isFile()) count += 1;
-      } catch { /* ignore */ }
+      } catch (err) {
+        if (strictSymlink && isSymlinkError(err)) throw err;
+      }
     }
   }
   return count;
@@ -1262,7 +1289,7 @@ function checkDiffCutline(options = {}) {
   let nameOnlyStdout = '';
 
   if (effectiveBase) {
-    const numRes = runGit(['diff', '--numstat', effectiveBase], gitOpts);
+    const numRes = runGit(['diff', '--no-ext-diff', '--numstat', effectiveBase, '--'], gitOpts);
     if (numRes.error) {
       throw new Error(`git diff --numstat failed: ${numRes.error.message}`);
     }
@@ -1272,7 +1299,7 @@ function checkDiffCutline(options = {}) {
     }
     numstatStdout = numRes.stdout || '';
 
-    const nameRes = runGit(['diff', '--name-only', effectiveBase], gitOpts);
+    const nameRes = runGit(['diff', '--no-ext-diff', '--name-only', effectiveBase, '--'], gitOpts);
     if (nameRes.error) {
       throw new Error(`git diff --name-only failed: ${nameRes.error.message}`);
     }
@@ -1288,7 +1315,7 @@ function checkDiffCutline(options = {}) {
     }
     if (headRes.status === 0) {
       effectiveBase = 'HEAD';
-      const numRes = runGit(['diff', '--numstat', 'HEAD'], gitOpts);
+      const numRes = runGit(['diff', '--no-ext-diff', '--numstat', 'HEAD', '--'], gitOpts);
       if (numRes.error) throw new Error(`git diff --numstat HEAD failed: ${numRes.error.message}`);
       if (numRes.status !== 0) {
         const detail = sanitizeText(String(numRes.stderr || numRes.stdout || ''), 160);
@@ -1296,7 +1323,7 @@ function checkDiffCutline(options = {}) {
       }
       numstatStdout = numRes.stdout || '';
 
-      const nameRes = runGit(['diff', '--name-only', 'HEAD'], gitOpts);
+      const nameRes = runGit(['diff', '--no-ext-diff', '--name-only', 'HEAD', '--'], gitOpts);
       if (nameRes.error) throw new Error(`git diff --name-only HEAD failed: ${nameRes.error.message}`);
       if (nameRes.status !== 0) {
         const detail = sanitizeText(String(nameRes.stderr || nameRes.stdout || ''), 160);
@@ -1305,10 +1332,10 @@ function checkDiffCutline(options = {}) {
       nameOnlyStdout = nameRes.stdout || '';
     } else {
       effectiveBase = null;
-      const stagedNum = runGit(['diff', '--cached', '--numstat'], gitOpts);
-      const workNum = runGit(['diff', '--numstat'], gitOpts);
-      const stagedNames = runGit(['diff', '--cached', '--name-only'], gitOpts);
-      const workNames = runGit(['diff', '--name-only'], gitOpts);
+      const stagedNum = runGit(['diff', '--no-ext-diff', '--cached', '--numstat', '--'], gitOpts);
+      const workNum = runGit(['diff', '--no-ext-diff', '--numstat', '--'], gitOpts);
+      const stagedNames = runGit(['diff', '--no-ext-diff', '--cached', '--name-only', '--'], gitOpts);
+      const workNames = runGit(['diff', '--no-ext-diff', '--name-only', '--'], gitOpts);
       numstatStdout = `${stagedNum.stdout || ''}\n${workNum.stdout || ''}`;
       nameOnlyStdout = `${stagedNames.stdout || ''}\n${workNames.stdout || ''}`;
     }
@@ -1577,7 +1604,7 @@ function inspectCrossStoreGates(cwd) {
   }
 
   // 3. .ai-audit/incidents/ open incidents
-  const vibesIncidents = countOpenIncidentsSafe(cwd);
+  const vibesIncidents = countOpenIncidentsSafe(cwd, { strictSymlink: true });
   if (vibesIncidents > 0) {
     blockers.push({
       store: '.ai-audit/incidents/',
@@ -2474,9 +2501,13 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
   } catch (err) {
     const wantsJson = argv.includes('--json');
     if (wantsJson) {
-      process.stdout.write(JSON.stringify({ ok: false, error: err.message }) + '\n');
+      const errOut = enforceBoundedJsonOutput(
+        { ok: false, error: sanitizeText(err.message, 240), code: 'CLI_ARG_ERROR' },
+        { maxBytes: MAX_STDOUT_BYTES }
+      );
+      process.stdout.write(errOut.json + '\n');
     } else {
-      process.stderr.write(`${err.message}\n`);
+      process.stderr.write(`${sanitizeText(err.message, 500)}\n`);
     }
     return 2;
   }

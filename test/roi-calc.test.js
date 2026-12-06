@@ -521,6 +521,25 @@ test('3-Gate verifiers: --check-diff, --audit-delivery, and --triage-inbox', () 
     const symEl = runRoiCli(['--audit-delivery', '--id', 'VAL-01', '--cwd', ws, '--json'], { cwd: ws, env });
     assert.strictEqual(symEl.status, 1);
     assert.match(JSON.parse(symEl.stdout).error, /Refusing symlinked/);
+
+    // Symlinked .ai-audit/incidents file or directory fails closed
+    fs.unlinkSync(edgelordPath);
+    fs.writeFileSync(edgelordPath, JSON.stringify({ openFaults: [] }), 'utf8');
+    fs.writeFileSync(path.join(ws, '.hipster.json'), JSON.stringify({ glassStatus: 'pass' }), 'utf8');
+    const incSymFile = path.join(ws, '.ai-audit', 'incidents', 'sym-inc.json');
+    fs.symlinkSync(decoy, incSymFile, 'file');
+    const symIncFileRes = runRoiCli(['--audit-delivery', '--id', 'VAL-01', '--cwd', ws, '--json'], { cwd: ws, env });
+    assert.strictEqual(symIncFileRes.status, 1);
+    assert.match(JSON.parse(symIncFileRes.stdout).error, /Refusing symlinked/);
+
+    const incidentsDir = path.join(ws, '.ai-audit', 'incidents');
+    fs.rmSync(incidentsDir, { recursive: true, force: true });
+    const decoyIncDir = path.join(ws, 'decoy-incidents-dir');
+    fs.mkdirSync(decoyIncDir, { recursive: true });
+    fs.symlinkSync(decoyIncDir, incidentsDir, 'dir');
+    const symIncDirRes = runRoiCli(['--audit-delivery', '--id', 'VAL-01', '--cwd', ws, '--json'], { cwd: ws, env });
+    assert.strictEqual(symIncDirRes.status, 1);
+    assert.match(JSON.parse(symIncDirRes.stdout).error, /Refusing symlinked/);
   });
 
   // 3. --triage-inbox (Valuable Gate)
@@ -598,6 +617,7 @@ test('Crew Foundry valuescore_roi_calc bridge (shell: false, scrubbed env) and l
     NODE_OPTIONS: '--require /evil.js',
     LD_PRELOAD: '/evil.so',
     LD_LIBRARY_PATH: '/evil/lib',
+    LD_AUDIT: '/evil-audit.so',
     DYLD_INSERT_LIBRARIES: '/evil.dylib',
     DYLD_LIBRARY_PATH: '/evil/dyld',
     DYLD_FALLBACK_LIBRARY_PATH: '/evil/fallback',
@@ -606,6 +626,7 @@ test('Crew Foundry valuescore_roi_calc bridge (shell: false, scrubbed env) and l
     PROMPT_COMMAND: 'evil',
     GIT_SSH_COMMAND: 'evil-ssh',
     GIT_EXEC_PATH: '/evil/git',
+    GIT_EXTERNAL_DIFF: '/evil-diff',
   };
 
   let captured = null;
@@ -642,6 +663,8 @@ test('Crew Foundry valuescore_roi_calc bridge (shell: false, scrubbed env) and l
   assert.strictEqual(captured.opts.env.CREW_TEST_BENIGN, 'keep-me');
   for (const key of [
     ...roi.SCRUBBED_ENV_KEYS,
+    'LD_AUDIT',
+    'GIT_EXTERNAL_DIFF',
     'DYLD_FALLBACK_LIBRARY_PATH',
   ]) {
     assert.strictEqual(Object.prototype.hasOwnProperty.call(captured.opts.env, key), false, `${key} must be scrubbed`);
@@ -668,9 +691,9 @@ test('Crew Foundry valuescore_roi_calc bridge (shell: false, scrubbed env) and l
     makeFakeCrewBinary(
       binDir,
       `const badKeys = [
-        'NODE_OPTIONS','LD_PRELOAD','LD_LIBRARY_PATH','DYLD_INSERT_LIBRARIES',
+        'NODE_OPTIONS','LD_PRELOAD','LD_LIBRARY_PATH','LD_AUDIT','DYLD_INSERT_LIBRARIES',
         'DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','BASH_ENV','ENV',
-        'PROMPT_COMMAND','GIT_SSH_COMMAND','GIT_EXEC_PATH'
+        'PROMPT_COMMAND','GIT_SSH_COMMAND','GIT_EXEC_PATH','GIT_EXTERNAL_DIFF'
       ];
       for (const k of badKeys) {
         if (Object.prototype.hasOwnProperty.call(process.env, k)) {
@@ -819,5 +842,14 @@ test('strict <= 8192-byte stdout cap with overflow spilled to --out or .local/',
     assert.strictEqual(symRes.status, 1);
     assert.match(JSON.parse(symRes.stdout).error, /Refusing symlinked/);
     assert.strictEqual(fs.readFileSync(decoyTarget, 'utf8'), '{"preserve":true}\n');
+
+    // 5. >8192-byte invalid CLI arg with --json still stays <= 8192 bytes
+    const hugeFlag = '--unknown-' + 'x'.repeat(9500);
+    const cliErrRes = runRoiCli([hugeFlag, '--json'], { cwd: ws, env });
+    assert.strictEqual(cliErrRes.status, 2);
+    assert.ok(Buffer.byteLength(cliErrRes.stdout, 'utf8') <= 8192, 'CLI error JSON stdout must stay <= 8192 bytes');
+    const cliErrJson = JSON.parse(cliErrRes.stdout);
+    assert.strictEqual(cliErrJson.ok, false);
+    assert.strictEqual(cliErrJson.code, 'CLI_ARG_ERROR');
   });
 });
