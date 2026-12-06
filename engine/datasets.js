@@ -361,6 +361,22 @@ function normalizeSha256(raw, label = 'sha256') {
   return raw.trim().toLowerCase();
 }
 
+function normalizeManifestRelPath(raw, label = 'manifest file path') {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw createCodedError(`Invalid file path entry in ${label}`, 'MANIFEST_INVALID');
+  }
+  const relPath = raw.trim().replace(/\\/g, '/');
+  assertNoPathTraversal(relPath, label);
+  if (path.isAbsolute(relPath) || /^[a-zA-Z]:/.test(relPath) || relPath.startsWith('/')) {
+    throw createCodedError(`Refusing non-relative file path in ${label}: ${relPath}`, 'PATH_TRAVERSAL_REFUSED');
+  }
+  const normalized = path.posix.normalize(relPath).replace(/^\.\//, '');
+  if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../') || normalized.startsWith('/')) {
+    throw createCodedError(`Refusing unsafe relative file path in ${label}: ${raw}`, 'PATH_TRAVERSAL_REFUSED');
+  }
+  return normalized;
+}
+
 function normalizeManifestFiles(obj, label = 'manifest') {
   if (!isPlainObject(obj)) {
     throw createCodedError(`Invalid ${label}: must be a JSON object`, 'MANIFEST_INVALID');
@@ -370,14 +386,7 @@ function normalizeManifestFiles(obj, label = 'manifest') {
   const seen = new Map();
 
   const pushEntry = (relPathRaw, shaRaw, bytesRaw) => {
-    if (typeof relPathRaw !== 'string' || !relPathRaw.trim()) {
-      throw createCodedError(`Invalid file path entry in ${label}`, 'MANIFEST_INVALID');
-    }
-    const relPath = relPathRaw.trim().replace(/\\/g, '/');
-    assertNoPathTraversal(relPath, `${label} file path`);
-    if (path.isAbsolute(relPath) || /^[a-zA-Z]:/.test(relPath) || relPath.startsWith('/')) {
-      throw createCodedError(`Refusing non-relative file path in ${label}: ${relPath}`, 'PATH_TRAVERSAL_REFUSED');
-    }
+    const relPath = normalizeManifestRelPath(relPathRaw, `${label} file path`);
     const sha256 = normalizeSha256(shaRaw, `${label} (${relPath})`);
     let bytes = null;
     if (bytesRaw !== undefined && bytesRaw !== null) {
@@ -583,6 +592,7 @@ function verifyDataset(datasetId, options = {}) {
   }
 
   const verifiedFiles = [];
+  const verifiedBuffers = options.includeEntryBuffer ? new Map() : null;
   let totalBytes = 0;
   for (const pinned of pinnedMap.values()) {
     const filePath = resolveContainedPath(versionDir, pinned.path, 'dataset file');
@@ -608,6 +618,9 @@ function verifyDataset(datasetId, options = {}) {
         'CHECKSUM_MISMATCH'
       );
     }
+    if (verifiedBuffers) {
+      verifiedBuffers.set(pinned.path, fileBuf);
+    }
     totalBytes += fileBuf.length;
     verifiedFiles.push({
       path: pinned.path,
@@ -618,7 +631,7 @@ function verifyDataset(datasetId, options = {}) {
 
   let entryRel = current.entryFile || (manifestObj && manifestObj.entryFile) || null;
   if (entryRel) {
-    entryRel = String(entryRel).trim().replace(/\\/g, '/');
+    entryRel = normalizeManifestRelPath(String(entryRel), 'current.json entryFile');
     if (!pinnedMap.has(entryRel)) {
       throw createCodedError(`Entry file "${entryRel}" is not covered by SHA-256 pins`, 'CHECKSUM_MISMATCH');
     }
@@ -640,6 +653,7 @@ function verifyDataset(datasetId, options = {}) {
     versionDir,
     entryFile: entryRel,
     entryPath: entryRel ? resolveContainedPath(versionDir, entryRel, 'dataset entry file') : null,
+    ...(options.includeEntryBuffer ? { entryBuffer: entryRel ? (verifiedBuffers.get(entryRel) || null) : null } : {}),
     importedAt: current.importedAt || (manifestObj && manifestObj.importedAt) || null,
     source: current.source || (manifestObj && manifestObj.source) || 'local',
     fileCount: verifiedFiles.length,
@@ -761,13 +775,19 @@ function readMirrorChecksumManifest(resolvedMirrorDir) {
 
   for (const sumName of ['SHA256SUMS', 'sha256sums.txt']) {
     const sumPath = resolveContainedPath(resolvedMirrorDir, sumName, `mirror ${sumName}`);
-    const st = assertNotSymlinkIfExists(sumPath, `mirror ${sumName}`);
+    let st;
+    try {
+      st = assertNotSymlinkIfExists(sumPath, `mirror ${sumName}`);
+    } catch (err) {
+      throw classifyFsError(err, 'SYMLINK_REFUSED');
+    }
     if (!st) continue;
     if (!st.isFile()) {
       throw createCodedError(`Mirror ${sumName} is not a regular file`, 'SYMLINK_REFUSED');
     }
     const rawBuf = readRegularBufferBounded(sumPath, MAX_MANIFEST_BYTES, `mirror ${sumName}`, resolvedMirrorDir);
-    const entries = parseSha256SumsText(rawBuf.toString('utf8'));
+    const rawEntries = parseSha256SumsText(rawBuf.toString('utf8'));
+    const entries = normalizeManifestFiles({ files: rawEntries }, `mirror ${sumName}`);
     return { manifestObj: {}, rawBuf, entries, sourceName: sumName };
   }
 
@@ -858,17 +878,22 @@ function importMirror(options = {}) {
     });
   }
 
+  const payloadFiles = verifiedPayloadFiles.filter((f) => f.path !== 'manifest.json');
+  if (payloadFiles.length === 0) {
+    throw createCodedError('Mirror manifest contains zero non-manifest payload files', 'MANIFEST_INVALID');
+  }
+
   let entryFile = manifestObj.entryFile || null;
   if (entryFile) {
-    entryFile = String(entryFile).trim().replace(/\\/g, '/');
-    if (!verifiedPayloadFiles.some((f) => f.path === entryFile)) {
-      throw createCodedError(`Mirror entryFile "${entryFile}" is not listed in SHA-256 pins`, 'MANIFEST_INVALID');
+    entryFile = normalizeManifestRelPath(String(entryFile), 'mirror entryFile');
+    if (entryFile === 'manifest.json' || !payloadFiles.some((f) => f.path === entryFile)) {
+      throw createCodedError(`Mirror entryFile "${entryFile}" is not listed in SHA-256 payload pins`, 'MANIFEST_INVALID');
     }
   } else {
     const preferred =
-      verifiedPayloadFiles.find((f) => f.path === descriptor.defaultFile) ||
-      verifiedPayloadFiles.find((f) => /\.(jsonl?|ndjson)$/i.test(f.path)) ||
-      verifiedPayloadFiles[0];
+      payloadFiles.find((f) => f.path === descriptor.defaultFile) ||
+      payloadFiles.find((f) => /\.(jsonl?|ndjson)$/i.test(f.path)) ||
+      payloadFiles[0];
     entryFile = preferred.path;
   }
 
@@ -876,16 +901,27 @@ function importMirror(options = {}) {
   fs.mkdirSync(datasetsRoot, { recursive: true, mode: 0o700 });
   fs.mkdirSync(datasetDir, { recursive: true, mode: 0o700 });
 
+  const currentPath = path.join(datasetDir, 'current.json');
+  try {
+    assertNoAncestorSymlinks(currentPath, 'dataset current.json', datasetDir);
+    const curStat = assertNotSymlinkIfExists(currentPath, 'dataset current.json');
+    if (curStat && !curStat.isFile()) {
+      throw createCodedError(`Refusing non-regular current.json: ${currentPath}`, 'SYMLINK_REFUSED');
+    }
+  } catch (err) {
+    throw classifyFsError(err, 'SYMLINK_REFUSED');
+  }
+
   const targetVersionDir = resolveContainedPath(datasetDir, version, 'target dataset version directory');
   const suffix = `${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}`;
   const stagingDir = path.join(datasetDir, `.staging-${suffix}`);
   const backupDir = path.join(datasetDir, `.backup-${suffix}`);
   let movedExisting = false;
+  let movedStagingToTarget = false;
 
   fs.mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
   try {
-    for (const fileItem of verifiedPayloadFiles) {
-      if (fileItem.path === 'manifest.json') continue;
+    for (const fileItem of payloadFiles) {
       const destFile = resolveContainedPath(stagingDir, fileItem.path, `staged file (${fileItem.path})`);
       writeAtomicNoFollow(destFile, fileItem.buf, {
         label: `staged dataset file (${fileItem.path})`,
@@ -903,9 +939,7 @@ function importMirror(options = {}) {
       importedAt,
       source: 'local-mirror',
       entryFile,
-      files: verifiedPayloadFiles
-        .filter((f) => f.path !== 'manifest.json')
-        .map((f) => ({ path: f.path, sha256: f.sha256, bytes: f.bytes })),
+      files: payloadFiles.map((f) => ({ path: f.path, sha256: f.sha256, bytes: f.bytes })),
     };
     const manifestJsonStr = JSON.stringify(manifestOut, null, 2) + '\n';
     const manifestSha256 = sha256Buffer(Buffer.from(manifestJsonStr, 'utf8'));
@@ -923,6 +957,7 @@ function importMirror(options = {}) {
       movedExisting = true;
     }
     fs.renameSync(stagingDir, targetVersionDir);
+    movedStagingToTarget = true;
 
     const currentPointer = {
       schemaVersion: 1,
@@ -934,7 +969,6 @@ function importMirror(options = {}) {
       manifestSha256,
       files: manifestOut.files,
     };
-    const currentPath = path.join(datasetDir, 'current.json');
     writeAtomicNoFollow(currentPath, JSON.stringify(currentPointer, null, 2) + '\n', {
       label: 'dataset current.json',
       mode: 0o600,
@@ -947,6 +981,9 @@ function importMirror(options = {}) {
     }
   } catch (err) {
     try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    if (movedStagingToTarget) {
+      try { fs.rmSync(targetVersionDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
     if (movedExisting) {
       try {
         if (!fs.existsSync(targetVersionDir) && fs.existsSync(backupDir)) {
@@ -1128,19 +1165,15 @@ function invokeCrewDatasetsQuery(options = {}) {
 function loadVerifiedDatasetRecords(datasetId, options = {}) {
   const env = options.env || process.env;
   const descriptor = validateDatasetId(datasetId);
-  const verified = verifyDataset(descriptor.id, { env });
+  const verified = verifyDataset(descriptor.id, { env, includeEntryBuffer: true });
+  const { entryBuffer, ...verifiedMeta } = verified;
   if (!verified.synced) {
-    return { ...verified, records: [] };
+    return { ...verifiedMeta, records: [] };
   }
-  const rawText = readRegularFileBounded(
-    verified.entryPath,
-    MAX_DATASET_FILE_BYTES,
-    `dataset entry (${verified.entryFile})`,
-    verified.versionDir
-  );
+  const rawText = entryBuffer ? entryBuffer.toString('utf8') : '';
   const records = parseDatasetRecords(verified.entryPath, rawText, descriptor.primaryKey);
   return {
-    ...verified,
+    ...verifiedMeta,
     records,
   };
 }
@@ -1158,7 +1191,7 @@ function queryDataset(options = {}) {
   }
 
   // Always verify local store first; tampered or symlinked bundles MUST fail closed.
-  const verified = verifyDataset(descriptor.id, { env });
+  const verified = verifyDataset(descriptor.id, { env, includeEntryBuffer: true });
 
   let bridgeAttempted = false;
   if (!enclave && options.bridge !== 'local') {
@@ -1198,12 +1231,7 @@ function queryDataset(options = {}) {
     );
   }
 
-  const rawText = readRegularFileBounded(
-    verified.entryPath,
-    MAX_DATASET_FILE_BYTES,
-    `dataset entry (${verified.entryFile})`,
-    verified.versionDir
-  );
+  const rawText = verified.entryBuffer ? verified.entryBuffer.toString('utf8') : '';
   const allRecords = parseDatasetRecords(verified.entryPath, rawText, descriptor.primaryKey);
   const matched = parsedFilters.length > 0
     ? allRecords.filter((row) => recordMatchesFilters(row, parsedFilters))

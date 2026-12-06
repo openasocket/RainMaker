@@ -1047,3 +1047,167 @@ test('6. engine/roi-calc.js resolves synced litellm-model-pricing (--roi and --a
     assert.match(JSON.parse(auditSymlinked.stdout).error, /Refusing symlinked/);
   });
 });
+
+test('7. Phase 2 verifier regressions: atomic rollback, manifest.json entry refusal, SHA256SUMS dedup, TOCTOU verified buffer, enclave roi-calc, and >8192B CLI error cap', () => {
+  withTempDirs((makeTmp) => {
+    const ws = makeTmp('rm-ds-reg-');
+    const { crewDir, env } = makeCleanEnv(makeTmp, { PATH: '' });
+
+    // 1. Symlinked current.json before --import-mirror refuses cleanly with zero partial activation or orphaned backup/staging
+    const m1 = makeTmp('rm-ds-reg-m1-');
+    const p1 = JSON.stringify({ 'claude-sonnet-4-5': { input_cost_per_token: 0.000003, output_cost_per_token: 0.000015 } }) + '\n';
+    createMirror(m1, {
+      dataset: 'litellm-model-pricing',
+      version: '2026-12-01',
+      files: { 'model_prices.json': p1 },
+    });
+    assert.strictEqual(
+      runDatasetsCli(['--import-mirror', m1, '--dataset', 'litellm-model-pricing', '--json'], { cwd: ws, env }).status,
+      0
+    );
+
+    const dsDir = path.join(crewDir, 'datasets', 'litellm-model-pricing');
+    const currentPath = path.join(dsDir, 'current.json');
+    const savedCurrentRaw = fs.readFileSync(currentPath, 'utf8');
+    const decoyFile = path.join(ws, 'decoy-current.json');
+    fs.writeFileSync(decoyFile, '{"decoy":true}\n', 'utf8');
+    fs.unlinkSync(currentPath);
+    fs.symlinkSync(decoyFile, currentPath, 'file');
+
+    const m2 = makeTmp('rm-ds-reg-m2-');
+    const p2 = JSON.stringify({ 'gpt-5': { input_cost_per_token: 0.000005, output_cost_per_token: 0.00002 } }) + '\n';
+    createMirror(m2, {
+      dataset: 'litellm-model-pricing',
+      version: '2026-12-02',
+      files: { 'model_prices.json': p2 },
+    });
+
+    const symCurImp = runDatasetsCli(['--import-mirror', m2, '--dataset', 'litellm-model-pricing', '--json'], { cwd: ws, env });
+    assert.strictEqual(symCurImp.status, 1);
+    assert.strictEqual(JSON.parse(symCurImp.stdout).code, 'SYMLINK_REFUSED');
+    assert.strictEqual(fs.existsSync(path.join(dsDir, '2026-12-02')), false, 'v2 dir must not remain after rollback');
+    assert.strictEqual(fs.existsSync(path.join(dsDir, '2026-12-01', 'model_prices.json')), true, 'v1 dir must remain intact');
+    const dsEntriesAfterSym = fs.readdirSync(dsDir);
+    assert.strictEqual(dsEntriesAfterSym.some((n) => n.startsWith('.backup-') || n.startsWith('.staging-')), false);
+    assert.strictEqual(fs.readFileSync(decoyFile, 'utf8'), '{"decoy":true}\n');
+
+    // Restore valid current.json
+    fs.unlinkSync(currentPath);
+    fs.writeFileSync(currentPath, savedCurrentRaw, 'utf8');
+
+    // 2. Mirror listing only manifest.json, ./manifest.json, or entryFile=./manifest.json fails closed without mutating current.json
+    for (const relName of ['manifest.json', './manifest.json']) {
+      const mOnlyManifest = makeTmp('rm-ds-reg-manonly-');
+      const innerManifest = JSON.stringify({ note: 'self-referential' }) + '\n';
+      fs.writeFileSync(
+        path.join(mOnlyManifest, 'manifest.json'),
+        JSON.stringify({
+          dataset: 'litellm-model-pricing',
+          version: '2026-12-03',
+          files: [{ path: relName, sha256: sha256(innerManifest) }],
+        }),
+        'utf8'
+      );
+      // Recompute with actual written manifest bytes is impossible for self-hash, so test both manifest-only and ./manifest.json + dummy
+      const actualBuf = fs.readFileSync(path.join(mOnlyManifest, 'manifest.json'));
+      fs.writeFileSync(
+        path.join(mOnlyManifest, 'manifest.json'),
+        JSON.stringify({
+          dataset: 'litellm-model-pricing',
+          version: '2026-12-03',
+          files: [{ path: relName, sha256: sha256(actualBuf) }],
+        }),
+        'utf8'
+      );
+      const rMan = runDatasetsCli(['--import-mirror', mOnlyManifest, '--dataset', 'litellm-model-pricing', '--json'], { cwd: ws, env });
+      assert.strictEqual(rMan.status, 1);
+      assert.ok(['MANIFEST_INVALID', 'CHECKSUM_MISMATCH'].includes(JSON.parse(rMan.stdout).code));
+      assert.strictEqual(fs.readFileSync(currentPath, 'utf8'), savedCurrentRaw);
+      assert.strictEqual(fs.existsSync(path.join(dsDir, '2026-12-03')), false);
+    }
+
+    const mEntryManifest = makeTmp('rm-ds-reg-entryman-');
+    const validPayload = JSON.stringify({ 'gpt-5': { input_cost_per_token: 0.000005 } }) + '\n';
+    createMirror(mEntryManifest, {
+      dataset: 'litellm-model-pricing',
+      version: '2026-12-04',
+      entryFile: './manifest.json',
+      files: { 'model_prices.json': validPayload },
+    });
+    const rEntryMan = runDatasetsCli(['--import-mirror', mEntryManifest, '--dataset', 'litellm-model-pricing', '--json'], { cwd: ws, env });
+    assert.strictEqual(rEntryMan.status, 1);
+    assert.strictEqual(JSON.parse(rEntryMan.stdout).code, 'MANIFEST_INVALID');
+    assert.strictEqual(fs.readFileSync(currentPath, 'utf8'), savedCurrentRaw);
+    assert.strictEqual(fs.existsSync(path.join(dsDir, '2026-12-04')), false);
+    assert.strictEqual(fs.readdirSync(dsDir).some((n) => n.startsWith('.backup-') || n.startsWith('.staging-')), false);
+
+    // 3. SHA256SUMS dedup and conflicting-hash refusal
+    const mDupSums = makeTmp('rm-ds-reg-dupsums-');
+    const saasRow = JSON.stringify({ segment: 'mid-market', arpu_usd: 199 }) + '\n';
+    fs.writeFileSync(path.join(mDupSums, 'data.jsonl'), saasRow, 'utf8');
+    const sumHex = sha256(saasRow);
+    fs.writeFileSync(path.join(mDupSums, 'SHA256SUMS'), `${sumHex}  ./data.jsonl\n${sumHex}  data.jsonl\n`, 'utf8');
+    const rDupSums = runDatasetsCli(['--import-mirror', mDupSums, '--dataset', 'saas-pricing-benchmarks', '--version', 'v1', '--json'], { cwd: ws, env });
+    assert.strictEqual(rDupSums.status, 0, rDupSums.stderr);
+    const dupOut = JSON.parse(rDupSums.stdout);
+    assert.strictEqual(dupOut.fileCount, 1);
+    assert.strictEqual(dupOut.files.length, 1);
+    assert.strictEqual(dupOut.files[0].path, 'data.jsonl');
+
+    const mConflictSums = makeTmp('rm-ds-reg-conflictsums-');
+    fs.writeFileSync(path.join(mConflictSums, 'data.jsonl'), saasRow, 'utf8');
+    fs.writeFileSync(
+      path.join(mConflictSums, 'SHA256SUMS'),
+      `${sumHex}  ./data.jsonl\n${'b'.repeat(64)}  data.jsonl\n`,
+      'utf8'
+    );
+    const rConflictSums = runDatasetsCli(['--import-mirror', mConflictSums, '--dataset', 'sec-edgar-snapshots', '--version', 'v1', '--json'], { cwd: ws, env });
+    assert.strictEqual(rConflictSums.status, 1);
+    assert.strictEqual(JSON.parse(rConflictSums.stdout).code, 'MANIFEST_INVALID');
+
+    // 4. TOCTOU single-read verified buffer: includeEntryBuffer returns verified Buffer, default omits it
+    const verifiedWithBuf = datasets.verifyDataset('litellm-model-pricing', { env, includeEntryBuffer: true });
+    assert.strictEqual(verifiedWithBuf.ok, true);
+    assert.ok(Buffer.isBuffer(verifiedWithBuf.entryBuffer));
+    assert.strictEqual(datasets.sha256Buffer(verifiedWithBuf.entryBuffer), sha256(p1));
+
+    const verifiedNoBuf = datasets.verifyDataset('litellm-model-pricing', { env });
+    assert.strictEqual(verifiedNoBuf.ok, true);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(verifiedNoBuf, 'entryBuffer'), false);
+
+    // 5. Oversized (> 8192-byte) invalid CLI arg with --json on engine/datasets.js stays <= 8192 bytes without .local spill
+    const wsErr = makeTmp('rm-ds-reg-err-');
+    const bigFlag = '--' + 'x'.repeat(9500);
+    const bigArgRes = runDatasetsCli([bigFlag, '--json'], { cwd: wsErr, env });
+    assert.strictEqual(bigArgRes.status, 2);
+    assert.ok(Buffer.byteLength(bigArgRes.stdout, 'utf8') <= 8192);
+    const bigArgOut = JSON.parse(bigArgRes.stdout);
+    assert.strictEqual(bigArgOut.ok, false);
+    assert.strictEqual(bigArgOut.code, 'CLI_ARG_ERROR');
+    assert.strictEqual(fs.existsSync(path.join(wsErr, '.local')), false);
+
+    // 6. CREW_ENCLAVE=1 in engine/roi-calc.js (evaluateWithEngine) skips external crew foundry bridge
+    let foundryCalled = false;
+    const enclaveEnv = { ...env, CREW_ENCLAVE: '1' };
+    const inputData = {
+      items: [{ id: 'VAL-01', userImpact: 10, urgency: 10, ePatchHours: 0.5, status: 'delivered', acceptanceProof: 'ok' }],
+      ledger: { budgetCapUsd: 10 },
+      ledgerFound: true,
+      ledgerSource: 'input',
+      inputOverrides: {},
+    };
+    const telemetry = { totalTokens: 0, totalSpendUsd: 0, agentHours: 0.5, pricingSource: 'unavailable' };
+    const evalAuto = roi.evaluateWithEngine(inputData, telemetry, {
+      engine: 'auto',
+      env: enclaveEnv,
+      crewBin: '/fake/bin/crew',
+      spawnSync: () => {
+        foundryCalled = true;
+        return { status: 0, stdout: '{}' };
+      },
+    });
+    assert.strictEqual(foundryCalled, false);
+    assert.strictEqual(evalAuto.evaluatorSource, 'local-fallback');
+    assert.strictEqual(evalAuto.foundryReason, 'enclave-local-only');
+  });
+});

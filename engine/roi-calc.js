@@ -39,6 +39,7 @@ const {
   findExecutableOnPath,
 } = require('../hooks/tooling');
 const {
+  isEnclaveEnabled,
   lookupModelPricing,
 } = require('./datasets');
 
@@ -1467,6 +1468,22 @@ function evaluateWithEngine(inputData, telemetry, options = {}) {
       engineRequested: 'local',
       foundryFallback: false,
       foundryReason: 'engine-local',
+    };
+  }
+
+  if (isEnclaveEnabled(options.env || process.env)) {
+    if (engine === 'foundry') {
+      const err = new Error('Crew Foundry valuescore_roi_calc disabled in enclave mode');
+      err.code = 'FOUNDRY_UNAVAILABLE';
+      err.reason = 'enclave-local-only';
+      throw err;
+    }
+    return {
+      ...localReport,
+      evaluatorSource: 'local-fallback',
+      engineRequested: 'auto',
+      foundryFallback: true,
+      foundryReason: 'enclave-local-only',
     };
   }
 
@@ -3536,7 +3553,7 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
       );
       process.stdout.write(errOut.json + '\n');
     } else {
-      process.stderr.write(`${err.message}\n`);
+      process.stderr.write(`${sanitizeText(err.message, 500)}\n`);
     }
     return 1;
   }
