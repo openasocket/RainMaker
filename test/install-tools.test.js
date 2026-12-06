@@ -305,6 +305,7 @@ test('3. Cross-platform recipe resolution, --no-sudo, Windows safe invocation, a
   assert.strictEqual(linuxAsRoot.binary, '/usr/bin/dnf');
   assert.deepStrictEqual(linuxAsRoot.args, ['install', '-y', 'jq']);
 
+  const linuxbrewBin = path.posix.join('/', 'home', 'linuxbrew', '.linuxbrew', 'bin', 'brew');
   const linuxNoSudoWithBrew = installer.resolveInstallCommand('jq', {
     platform: 'linux',
     managers: {
@@ -312,13 +313,13 @@ test('3. Cross-platform recipe resolution, --no-sudo, Windows safe invocation, a
       dnf: '/usr/bin/dnf',
       pacman: '/usr/bin/pacman',
       sudo: '/usr/bin/sudo',
-      brew: '/home/linuxbrew/.linuxbrew/bin/brew',
+      brew: linuxbrewBin,
     },
     isRoot: false,
     noSudo: true,
   });
   assert.strictEqual(linuxNoSudoWithBrew.manager, 'brew');
-  assert.strictEqual(linuxNoSudoWithBrew.binary, '/home/linuxbrew/.linuxbrew/bin/brew');
+  assert.strictEqual(linuxNoSudoWithBrew.binary, linuxbrewBin);
   assert.deepStrictEqual(linuxNoSudoWithBrew.args, ['install', 'jq']);
 
   const linuxNoSudoOnlyRootMgrs = installer.resolveInstallCommand('gh', {
