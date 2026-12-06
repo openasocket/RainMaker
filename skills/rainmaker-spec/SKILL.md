@@ -51,3 +51,16 @@ Oversized slices that stall or bounce endlessly burn frontier budgets for **`0 V
 - **`NeckBeard` (`Ashy Larry/Lari`):** Implement the smallest code change that passes `Safe`, `Fast at the named load`, and `Done` (`[NECKBEARD-DONE]`) with a hostile-input regression test and pasted verbatim command output + exit code.
 - **`Hipster` (`Slick Sammy`):** Verify 5-second comprehension, zero-config DX/UX, and live-glass DOM/CLI execution with verbatim proof (`[HIPSTER-VERIFIED]`).
 - **`EdgeLord` (`Ruckus Ron/Ronica`):** Fire hostile boundary, fuzzing, and state-race vectors against the change (`[EDGELORD-REPORT]`), preferably on a distinct model family.
+
+## 5. On-Demand Tooling (Zero Standby Cost)
+
+Run deterministic helpers strictly on demand (`<= 8 KiB` compact JSON stdout by default):
+- **`engine/roi-calc.js`:**
+  - `node engine/roi-calc.js --score --cutline --json` — compute deterministic `ValueScore` and 80% cutline before emitting `[RAINMAKER-TASK]`.
+  - `node engine/roi-calc.js --check-diff [--base <ref>] --json` — verify implementation diffs respect `filesOutOfScope` and `.rainmaker.json` `cutline`.
+  - `node engine/roi-calc.js --audit-delivery [--id <VAL-XX>] --json` — enforce `Measured` delivery gate and `INV-LLM-07` churn caps.
+  - `node engine/roi-calc.js --audit-tiers --json` — verify `leadSpec`, `buildCode`, `docsCopy`, and `opsChecksAndTriage` tier assignment.
+- **`engine/datasets.js`, `engine/connectors.js`, & `scripts/install-tools.js` (user-invoked only; never auto-installed):**
+  - `node engine/datasets.js --status --json` — check local `--enclave`-safe benchmark datasets for sizing acceptance proofs.
+  - `node engine/connectors.js --validate templates/mcp-connectors.rainmaker.json --json` — validate read-only `INV-16` policy when referencing `github-issues-discussions` or `linear`.
+  - `node scripts/install-tools.js --check --json` — inspect optional local CLI tools (`jq`, `duckdb`, `gh`) without installing.

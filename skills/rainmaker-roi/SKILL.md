@@ -45,7 +45,21 @@ Optimize **`VV/$`** (Verified Value per paid frontier dollar) by auditing where 
 
 Explicitly report **`Local Control Plane Tokens ($0.00)`** vs. **`Frontier Harness Tokens Saved`** alongside paid frontier spend, and flag any ROI leakage where frontier reasoning models were wasted on routine triage/checks or on `> 3`-round / `> 20`-min churn loops.
 
-## 4. Output Format
+## 4. On-Demand Tooling (Zero Standby Cost)
+
+Run deterministic engines strictly on demand (never in standby hooks; default JSON stdout capped at `<= 8 KiB`):
+- **`engine/roi-calc.js`:**
+  - `node engine/roi-calc.js --roi --json` — aggregate `.rainmaker.json`, `.ai-audit/`, and session telemetry into `VV/$`, churn burn, and budget cap.
+  - `node engine/roi-calc.js --audit-delivery [--id <VAL-XX>] --json` — enforce `Measured` delivery gate, verbatim `acceptanceProof`, and `INV-LLM-07` churn caps.
+  - `node engine/roi-calc.js --audit-tiers --json` — audit `leadSpec` / `buildCode` / `docsCopy` / `opsChecksAndTriage` spend against offline `litellm-model-pricing`.
+  - `node engine/roi-calc.js --check-diff [--base <ref>] --json` — verify git diff stays above `.rainmaker.json` `cutline`.
+- **`engine/datasets.js` & `engine/connectors.js`:**
+  - `node engine/datasets.js --query --dataset litellm-model-pricing --filter model=<id> --limit 10 --json` (or `--status --json` / `--verify --dataset litellm-model-pricing --json`; `--enclave`-safe).
+  - `node engine/connectors.js --list --json` and `node engine/connectors.js --validate templates/mcp-connectors.rainmaker.json --json` (read-only `stripe-mrr-churn` via `STRIPE_READONLY_KEY`; refused under `--enclave`).
+- **`scripts/install-tools.js` (user-invoked only; never auto-installed):**
+  - `node scripts/install-tools.js --check --json` (or `--dry-run --category data --json` for `jq`, `duckdb`).
+
+## 5. Output Format
 
 Report a crisp Unit-Economics & Outcome Scorecard:
 
