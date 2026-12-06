@@ -38,6 +38,9 @@ const {
   crewConfigDir,
   findExecutableOnPath,
 } = require('../hooks/tooling');
+const {
+  lookupModelPricing,
+} = require('./datasets');
 
 const MAX_STDOUT_BYTES = 8192;
 const MAX_INPUT_BYTES = 2 * 1024 * 1024;
@@ -52,6 +55,18 @@ const GIT_TIMEOUT_MS = 5000;
 const GIT_MAX_BUFFER = 2 * 1024 * 1024;
 const CLOSED_FAULT_STATUSES = new Set(['resolved', 'closed', 'dismissed', 'remediated', 'fixed', 'verified']);
 const FAILING_GLASS_STATUSES = new Set(['fail', 'failed', 'failing', 'blocked', 'broken', 'red', 'error', 'unverified', 'missing']);
+const LOCAL_MODEL_RE = /^(?:local|ollama|lmstudio|lm-studio|mlx|llama\.cpp|vllm)(?:\/|:|$)/i;
+const FRONTIER_TIER_LABEL_RE = /(?:frontier|paid|opus|sonnet|gpt-?5|gpt-?4|o1|o3|o4|pro\b|cloud)/i;
+const CANONICAL_TIER_MAP = Object.freeze({
+  leadspec: 'leadSpec',
+  lead_spec: 'leadSpec',
+  buildcode: 'buildCode',
+  build_code: 'buildCode',
+  docscopy: 'docsCopy',
+  docs_copy: 'docsCopy',
+  opschecksandtriage: 'opsChecksAndTriage',
+  ops_checks_and_triage: 'opsChecksAndTriage',
+});
 const SCRUBBED_ENV_KEYS = Object.freeze([
   'NODE_OPTIONS',
   'LD_PRELOAD',
@@ -93,24 +108,274 @@ function resolveStopDir(targetPath, cwd) {
   return isSubPath(targetPath, resolvedCwd) ? resolvedCwd : null;
 }
 
-function readTextSafe(filePath, maxBytes, label, stopDir = null, { strict = false } = {}) {
+function isSymlinkOrSizeError(err) {
+  return Boolean(
+    err && (err.code === 'ELOOP' || err.code === 'SYMLINK_REFUSED' || err.code === 'PATH_TRAVERSAL_REFUSED' || /Refusing symlinked|Refusing non-regular|exceeds \d+ bytes/i.test(err.message || ''))
+  );
+}
+
+function readTextSafe(filePath, maxBytes, label, stopDir = null, { strict = false, strictSymlink = false } = {}) {
   try {
     return readRegularFileBounded(filePath, maxBytes, label, stopDir);
   } catch (err) {
     if (err && err.code === 'ENOENT') return null;
-    if (strict) throw err;
+    if (strict || (strictSymlink && isSymlinkOrSizeError(err))) throw err;
     return null;
   }
 }
 
-function readJsonObjectSafe(filePath, maxBytes, label, stopDir = null, { strict = false } = {}) {
+function readJsonObjectSafe(filePath, maxBytes, label, stopDir = null, { strict = false, strictSymlink = false } = {}) {
   try {
     return readPlainJsonObjectBounded(filePath, maxBytes, label, stopDir);
   } catch (err) {
     if (err && err.code === 'ENOENT') return null;
-    if (strict) throw err;
+    if (strict || (strictSymlink && isSymlinkOrSizeError(err))) throw err;
     return null;
   }
+}
+
+function roundUsd(val) {
+  const n = Number(val) || 0;
+  if (n === 0) return 0;
+  return n < 0.01 ? +n.toFixed(6) : +n.toFixed(4);
+}
+
+function isLocalModelName(model) {
+  return typeof model === 'string' && LOCAL_MODEL_RE.test(model.trim());
+}
+
+function normalizeTierName(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const compact = trimmed.toLowerCase().replace(/[\s-]+/g, '_');
+  return CANONICAL_TIER_MAP[compact] || '';
+}
+
+function extractRowModel(row) {
+  if (!isPlainObject(row)) return '';
+  const meta = isPlainObject(row.metadata) ? row.metadata : {};
+  const raw = row.model || row.model_id || row.modelId || row.model_name || row.modelName ||
+    meta.model || meta.model_id || meta.modelId || '';
+  if (typeof raw !== 'string') return '';
+  return sanitizeText(raw.trim(), 96);
+}
+
+function toNonNegInt(val) {
+  if (val === undefined || val === null || val === '') return 0;
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function extractRowTokens(row) {
+  if (!isPlainObject(row)) {
+    return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 };
+  }
+  const inputTokens = toNonNegInt(row.input_tokens ?? row.inputTokens ?? row.prompt_tokens ?? row.promptTokens);
+  const outputTokens = toNonNegInt(row.output_tokens ?? row.outputTokens ?? row.completion_tokens ?? row.completionTokens);
+  const cacheReadTokens = toNonNegInt(
+    row.cache_read_tokens ?? row.cacheReadTokens ?? row.cache_read_input_tokens ?? row.cacheReadInputTokens ?? row.cached_tokens ?? row.cachedTokens
+  );
+  const cacheWriteTokens = toNonNegInt(
+    row.cache_write_tokens ?? row.cacheWriteTokens ?? row.cache_creation_input_tokens ?? row.cacheCreationInputTokens
+  );
+  const explicitTotal = toNonNegInt(row.tokens_total ?? row.tokensTotal ?? row.tokens);
+  const granularSum = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
+  const totalTokens = explicitTotal > 0 ? explicitTotal : granularSum;
+  return { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens };
+}
+
+function extractReportedCost(row) {
+  if (!isPlainObject(row)) return { hasReported: false, value: 0 };
+  const raw = row.cost_usd ?? row.costUsd;
+  if (raw === undefined || raw === null || raw === '') return { hasReported: false, value: 0 };
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return { hasReported: false, value: 0 };
+  return { hasReported: true, value: n };
+}
+
+function createModelPricingResolver(env = process.env) {
+  let synced = false;
+  let status = 'unsynced';
+  let version = null;
+  let errorCode = null;
+
+  try {
+    const probe = lookupModelPricing('', { env });
+    synced = Boolean(probe && probe.synced);
+    status = synced ? 'verified' : 'unsynced';
+    version = probe && probe.version ? probe.version : null;
+  } catch (err) {
+    if (err && (err.code === 'SYMLINK_REFUSED' || err.code === 'PATH_TRAVERSAL_REFUSED')) {
+      throw err;
+    }
+    if (err && (err.code === 'CHECKSUM_MISMATCH' || err.code === 'MANIFEST_INVALID')) {
+      synced = false;
+      status = 'tampered';
+      errorCode = err.code;
+    } else {
+      synced = false;
+      status = 'unavailable';
+      errorCode = (err && err.code) || 'DATASET_UNAVAILABLE';
+    }
+  }
+
+  const cache = new Map();
+
+  function lookup(modelName) {
+    const requested = typeof modelName === 'string' ? modelName.trim() : '';
+    if (!synced || !requested) {
+      return {
+        found: false,
+        synced,
+        pricingSource: synced ? 'litellm-model-pricing' : 'unavailable',
+        version,
+        model: requested || null,
+        pricing: null,
+      };
+    }
+    const cacheKey = requested.toLowerCase();
+    if (cache.has(cacheKey)) {
+      return cache.get(cacheKey);
+    }
+
+    let res;
+    try {
+      res = lookupModelPricing(requested, { env });
+    } catch (err) {
+      if (err && (err.code === 'SYMLINK_REFUSED' || err.code === 'PATH_TRAVERSAL_REFUSED')) {
+        throw err;
+      }
+      if (err && (err.code === 'CHECKSUM_MISMATCH' || err.code === 'MANIFEST_INVALID')) {
+        synced = false;
+        status = 'tampered';
+        errorCode = err.code;
+      }
+      res = {
+        found: false,
+        synced: false,
+        pricingSource: 'unavailable',
+        version: null,
+        model: requested,
+        pricing: null,
+      };
+    }
+    cache.set(cacheKey, res);
+    return res;
+  }
+
+  return {
+    get synced() { return synced; },
+    get status() { return status; },
+    get version() { return version; },
+    get errorCode() { return errorCode; },
+    lookup,
+  };
+}
+
+function estimateTokenCostUsd(tokensObj = {}, pricing = null) {
+  if (!isPlainObject(pricing)) {
+    return { computable: false, costUsd: 0, cacheSavingsUsd: 0 };
+  }
+  const hasIn = pricing.inputCostPerToken !== null && Number.isFinite(Number(pricing.inputCostPerToken));
+  const hasOut = pricing.outputCostPerToken !== null && Number.isFinite(Number(pricing.outputCostPerToken));
+  if (!hasIn && !hasOut) {
+    return { computable: false, costUsd: 0, cacheSavingsUsd: 0 };
+  }
+
+  const pIn = hasIn ? Number(pricing.inputCostPerToken) : Number(pricing.outputCostPerToken);
+  const pOut = hasOut ? Number(pricing.outputCostPerToken) : Number(pricing.inputCostPerToken);
+  const pCacheRead = pricing.cacheReadCostPerToken !== null && Number.isFinite(Number(pricing.cacheReadCostPerToken))
+    ? Number(pricing.cacheReadCostPerToken)
+    : pIn;
+  const pCacheWrite = pricing.cacheWriteCostPerToken !== null && Number.isFinite(Number(pricing.cacheWriteCostPerToken))
+    ? Number(pricing.cacheWriteCostPerToken)
+    : pIn;
+
+  const inputTokens = toNonNegInt(tokensObj.inputTokens);
+  const outputTokens = toNonNegInt(tokensObj.outputTokens);
+  const cacheReadTokens = toNonNegInt(tokensObj.cacheReadTokens);
+  const cacheWriteTokens = toNonNegInt(tokensObj.cacheWriteTokens);
+  const totalTokens = toNonNegInt(tokensObj.totalTokens);
+
+  let costUsd = 0;
+  let cacheSavingsUsd = 0;
+  if (inputTokens > 0 || outputTokens > 0 || cacheReadTokens > 0 || cacheWriteTokens > 0) {
+    costUsd = inputTokens * pIn + outputTokens * pOut + cacheReadTokens * pCacheRead + cacheWriteTokens * pCacheWrite;
+    if (cacheReadTokens > 0 && pIn > pCacheRead) {
+      cacheSavingsUsd = cacheReadTokens * (pIn - pCacheRead);
+    }
+  } else if (totalTokens > 0) {
+    const blended = (hasIn && hasOut) ? (0.75 * pIn + 0.25 * pOut) : pIn;
+    costUsd = totalTokens * blended;
+  }
+
+  return {
+    computable: true,
+    costUsd: +costUsd.toFixed(6),
+    cacheSavingsUsd: +cacheSavingsUsd.toFixed(6),
+  };
+}
+
+function priceTelemetryRow(row, pricingResolver) {
+  const model = extractRowModel(row);
+  const tokens = extractRowTokens(row);
+  const reported = extractReportedCost(row);
+  const isLocal = Boolean(
+    isPlainObject(row) && (row.is_local === true || row.isLocal === true || row.local === true || isLocalModelName(model))
+  );
+
+  if (isLocal) {
+    return {
+      model,
+      isLocal: true,
+      tokens,
+      costUsd: 0,
+      cacheSavingsUsd: 0,
+      pricingSource: 'local',
+      matchedPricing: null,
+    };
+  }
+
+  if (pricingResolver && pricingResolver.synced && model) {
+    const res = pricingResolver.lookup(model);
+    if (res && res.found && res.pricing) {
+      const est = estimateTokenCostUsd(tokens, res.pricing);
+      if (est.computable) {
+        return {
+          model: res.model || model,
+          isLocal: false,
+          tokens,
+          costUsd: est.costUsd,
+          cacheSavingsUsd: est.cacheSavingsUsd,
+          pricingSource: 'litellm-model-pricing',
+          matchedPricing: res.pricing,
+        };
+      }
+    }
+  }
+
+  if (reported.hasReported) {
+    return {
+      model,
+      isLocal: false,
+      tokens,
+      costUsd: reported.value,
+      cacheSavingsUsd: 0,
+      pricingSource: 'reported',
+      matchedPricing: null,
+    };
+  }
+
+  return {
+    model,
+    isLocal: false,
+    tokens,
+    costUsd: 0,
+    cacheSavingsUsd: 0,
+    pricingSource: 'unavailable',
+    matchedPricing: null,
+  };
 }
 
 function loadWorkspaceLedger(cwd = process.cwd(), env = process.env) {
@@ -213,9 +478,27 @@ function extractOverrides(obj) {
   if (rawTokens !== undefined && Number.isFinite(Number(rawTokens))) {
     overrides.totalTokens = Math.max(0, Number(rawTokens));
   }
+  const inputTokens = toNonNegInt(obj.inputTokens ?? obj.input_tokens ?? obj.promptTokens ?? obj.prompt_tokens);
+  if (inputTokens > 0) overrides.inputTokens = inputTokens;
+  const outputTokens = toNonNegInt(obj.outputTokens ?? obj.output_tokens ?? obj.completionTokens ?? obj.completion_tokens);
+  if (outputTokens > 0) overrides.outputTokens = outputTokens;
+  const cacheReadTokens = toNonNegInt(
+    obj.cacheReadTokens ?? obj.cache_read_tokens ?? obj.cacheReadInputTokens ?? obj.cache_read_input_tokens ?? obj.cachedTokens ?? obj.cached_tokens
+  );
+  if (cacheReadTokens > 0) overrides.cacheReadTokens = cacheReadTokens;
+  const cacheWriteTokens = toNonNegInt(
+    obj.cacheWriteTokens ?? obj.cache_write_tokens ?? obj.cacheCreationInputTokens ?? obj.cache_creation_input_tokens
+  );
+  if (cacheWriteTokens > 0) overrides.cacheWriteTokens = cacheWriteTokens;
+  const model = extractRowModel(obj);
+  if (model) overrides.model = model;
+  if (Array.isArray(obj.usage)) {
+    const usageRows = obj.usage.filter(isPlainObject);
+    if (usageRows.length > 0) overrides.usage = usageRows;
+  }
   const rawSpend = obj.totalSpendUsd ?? obj.costUsd ?? obj.cost_usd;
   if (rawSpend !== undefined && Number.isFinite(Number(rawSpend))) {
-    overrides.totalSpendUsd = Math.max(0, +Number(rawSpend).toFixed(2));
+    overrides.totalSpendUsd = Math.max(0, roundUsd(Number(rawSpend)));
   }
   const rawCap = obj.budgetCapUsd ?? obj.budget_cap_usd;
   if (rawCap !== undefined && Number.isFinite(Number(rawCap))) {
@@ -567,12 +850,86 @@ function countOpenIncidentsSafe(resolvedCwd, options = {}) {
   return count;
 }
 
-function collectLocalTelemetry(cwd = process.cwd(), env = process.env) {
+function readStudioRoutingSanitized(env = process.env) {
+  const studioPath = path.join(crewConfigDir(env), 'studio-setup.json');
+  const studioCfg = readWorkspaceStoreStrictSymlink(studioPath, MAX_INPUT_BYTES, 'studio-setup.json', null, { strictJson: false });
+  if (!studioCfg || studioCfg.__parseError || !isPlainObject(studioCfg.routing)) {
+    return {
+      configured: Boolean(studioCfg && !studioCfg.__parseError),
+      localControlPlaneActive: false,
+      controlPlaneKind: 'unset',
+      controlPlaneProvider: null,
+      workerPreset: 'unset',
+      crossFamilyReview: false,
+      taskTiers: {
+        leadSpec: null,
+        buildCode: null,
+        docsCopy: null,
+        opsChecksAndTriage: null,
+      },
+      opsTierConfiguredLocal: false,
+    };
+  }
+  const routing = studioCfg.routing;
+  const cp = isPlainObject(routing.controlPlane) ? routing.controlPlane : {};
+  const rawTiers = isPlainObject(routing.taskTiers) ? routing.taskTiers : {};
+  const sanitizeTierLabel = (val) => {
+    if (typeof val !== 'string' || !val.trim()) return null;
+    const cleaned = sanitizeText(val.trim(), 48);
+    return cleaned || null;
+  };
+  const taskTiers = {
+    leadSpec: sanitizeTierLabel(rawTiers.leadSpec),
+    buildCode: sanitizeTierLabel(rawTiers.buildCode),
+    docsCopy: sanitizeTierLabel(rawTiers.docsCopy),
+    opsChecksAndTriage: sanitizeTierLabel(rawTiers.opsChecksAndTriage),
+  };
+  const controlPlaneKind = sanitizeText(String(cp.kind || 'unset'), 32) || 'unset';
+  const controlPlaneProvider = cp.provider ? sanitizeText(String(cp.provider), 32) : null;
+  const localControlPlaneActive = controlPlaneKind === 'local-llm';
+  const opsLabel = String(taskTiers.opsChecksAndTriage || '').trim().toLowerCase();
+  const opsTierConfiguredLocal = Boolean(
+    localControlPlaneActive && (!opsLabel || /local|ollama|lmstudio|mlx|vllm|deterministic/.test(opsLabel))
+  );
+
+  return {
+    configured: true,
+    localControlPlaneActive,
+    controlPlaneKind,
+    controlPlaneProvider,
+    workerPreset: sanitizeText(String(routing.workerPreset || 'unset'), 32) || 'unset',
+    crossFamilyReview: routing.crossFamilyReview === true,
+    taskTiers,
+    opsTierConfiguredLocal,
+  };
+}
+
+function recordPricedModel(modelMap, priced) {
+  if (!priced || priced.pricingSource !== 'litellm-model-pricing' || !priced.model) return;
+  const key = priced.model.toLowerCase();
+  const existing = modelMap.get(key) || {
+    model: priced.model,
+    provider: priced.matchedPricing ? priced.matchedPricing.provider : null,
+    inputCostPerToken: priced.matchedPricing ? priced.matchedPricing.inputCostPerToken : null,
+    outputCostPerToken: priced.matchedPricing ? priced.matchedPricing.outputCostPerToken : null,
+    tokens: 0,
+    spendUsd: 0,
+  };
+  existing.tokens += priced.tokens ? priced.tokens.totalTokens : 0;
+  existing.spendUsd = roundUsd(existing.spendUsd + (Number(priced.costUsd) || 0));
+  modelMap.set(key, existing);
+}
+
+function collectLocalTelemetry(cwd = process.cwd(), env = process.env, options = {}) {
   const resolvedCwd = path.resolve(cwd);
   const projectBase = path.basename(resolvedCwd);
+  const pricingResolver = options.pricingResolver || createModelPricingResolver(env);
 
   let vibesTokens = 0;
   let vibesCostUsd = 0;
+  let vibesCacheSavingsUsd = 0;
+  let vibesDatasetPricedRows = 0;
+  let vibesReportedRows = 0;
   let linesAdded = 0;
   let linesRemoved = 0;
   let vibesVerified = 0;
@@ -584,18 +941,19 @@ function collectLocalTelemetry(cwd = process.cwd(), env = process.env) {
     docsCopy: 0,
     opsChecksAndTriage: 0,
   };
+  const modelBreakdown = new Map();
 
   const recordTier = (tierRaw, count) => {
     const n = Number(count) || 0;
     if (n <= 0) return;
-    const key = String(tierRaw || '').trim();
-    if (Object.prototype.hasOwnProperty.call(tierTokens, key)) {
+    const key = normalizeTierName(tierRaw);
+    if (key && Object.prototype.hasOwnProperty.call(tierTokens, key)) {
       tierTokens[key] += n;
     }
   };
 
   const annPath = path.join(resolvedCwd, '.ai-audit', 'annotations.jsonl');
-  const annRaw = readTextSafe(annPath, MAX_TELEMETRY_BYTES, 'VIBES annotations', resolvedCwd);
+  const annRaw = readTextSafe(annPath, MAX_TELEMETRY_BYTES, 'VIBES annotations', resolvedCwd, { strictSymlink: true });
   if (annRaw) {
     for (const line of annRaw.split('\n')) {
       const t = line.trim();
@@ -603,22 +961,31 @@ function collectLocalTelemetry(cwd = process.cwd(), env = process.env) {
       try {
         const row = JSON.parse(t);
         if (!isPlainObject(row)) continue;
-        const rowTokens = Number(row.tokens_total ?? row.tokensTotal) || 0;
-        const rowCost = Number(row.cost_usd ?? row.costUsd) || 0;
+        const priced = priceTelemetryRow(row, pricingResolver);
+        const rowTokens = priced.tokens.totalTokens;
+        const rowCost = priced.costUsd;
         vibesTokens += rowTokens;
         vibesCostUsd += rowCost;
+        vibesCacheSavingsUsd += priced.cacheSavingsUsd;
+        if (priced.pricingSource === 'litellm-model-pricing') {
+          vibesDatasetPricedRows += 1;
+          recordPricedModel(modelBreakdown, priced);
+        } else if (priced.pricingSource === 'reported') {
+          vibesReportedRows += 1;
+        }
         linesAdded += Number(row.lines_added ?? row.linesAdded) || 0;
         linesRemoved += Number(row.lines_removed ?? row.linesRemoved) || 0;
         if (row.verified) vibesVerified += 1;
         const explicitLocal = Number(row.local_tokens || row.localTokensUsed || row.control_plane_tokens) || 0;
         const rowTier = row.task_tier || row.taskTier || row.tier || '';
+        const canonTier = normalizeTierName(rowTier);
         if (explicitLocal > 0) {
           localControlPlaneTokens += explicitLocal;
-        } else if ((row.is_local === true || rowTier === 'opsChecksAndTriage') && rowCost === 0 && rowTokens > 0) {
+        } else if ((priced.isLocal || canonTier === 'opsChecksAndTriage') && rowCost === 0 && rowTokens > 0) {
           localControlPlaneTokens += rowTokens;
         }
         harnessTokensSaved += Number(row.estimated_harness_tokens_saved || row.estimatedHarnessTokensSaved || row.harness_tokens_saved) || 0;
-        recordTier(rowTier, explicitLocal > 0 && rowTier === 'opsChecksAndTriage' ? explicitLocal : rowTokens);
+        recordTier(canonTier, explicitLocal > 0 && canonTier === 'opsChecksAndTriage' ? explicitLocal : rowTokens);
       } catch { /* ignore malformed row */ }
     }
   }
@@ -627,13 +994,15 @@ function collectLocalTelemetry(cwd = process.cwd(), env = process.env) {
 
   let telemetrySessions = 0;
   let telemetryCostUsd = 0;
-  let cacheSavingsUsd = 0;
+  let sessionDatasetPricedRows = 0;
+  let sessionReportedRows = 0;
+  let cacheSavingsUsd = vibesCacheSavingsUsd;
   let agentHours = 0;
   let sessionTokens = 0;
 
   for (const ns of ['rainmaker', 'neckbeard']) {
     const sessPath = path.join(configBase(env), ns, 'telemetry', 'sessions.jsonl');
-    const sessRaw = readTextSafe(sessPath, MAX_TELEMETRY_BYTES, `${ns} telemetry sessions`);
+    const sessRaw = readTextSafe(sessPath, MAX_TELEMETRY_BYTES, `${ns} telemetry sessions`, null, { strictSymlink: true });
     if (!sessRaw) continue;
     for (const line of sessRaw.split('\n')) {
       const t = line.trim();
@@ -642,16 +1011,24 @@ function collectLocalTelemetry(cwd = process.cwd(), env = process.env) {
         const row = JSON.parse(t);
         if (!isPlainObject(row)) continue;
         if (row.project && row.project !== projectBase) continue;
+        const priced = priceTelemetryRow(row, pricingResolver);
         telemetrySessions += 1;
-        telemetryCostUsd += Number(row.costUsd ?? row.cost_usd) || 0;
-        cacheSavingsUsd += Number(row.cacheSavingsUsd ?? row.cache_savings_usd) || 0;
+        telemetryCostUsd += priced.costUsd;
+        const rowCache = Number(row.cacheSavingsUsd ?? row.cache_savings_usd) || 0;
+        cacheSavingsUsd += Math.max(rowCache, priced.cacheSavingsUsd);
         agentHours += (Number(row.durationSec ?? row.agentSeconds) || 0) / 3600;
-        sessionTokens += Number(row.tokensTotal ?? row.tokens_total ?? row.tokens) || 0;
+        sessionTokens += priced.tokens.totalTokens;
+        if (priced.pricingSource === 'litellm-model-pricing') {
+          sessionDatasetPricedRows += 1;
+          recordPricedModel(modelBreakdown, priced);
+        } else if (priced.pricingSource === 'reported') {
+          sessionReportedRows += 1;
+        }
         localControlPlaneTokens += Number(row.localTokensUsed || row.local_tokens || row.controlPlaneTokens) || 0;
         harnessTokensSaved += Number(row.estimatedHarnessTokensSaved || row.harnessTokensSaved || row.estimated_harness_tokens_saved) || 0;
         if (isPlainObject(row.tierTokens)) {
-          for (const k of Object.keys(tierTokens)) {
-            recordTier(k, row.tierTokens[k]);
+          for (const [rawK, val] of Object.entries(row.tierTokens)) {
+            recordTier(rawK, val);
           }
         }
       } catch { /* ignore malformed row */ }
@@ -670,38 +1047,38 @@ function collectLocalTelemetry(cwd = process.cwd(), env = process.env) {
     }
   }
 
-  let localControlPlaneActive = false;
-  let routingPreset = 'unset';
-  let crossFamilyReview = false;
-  const studioCfg = readJsonObjectSafe(path.join(crewConfigDir(env), 'studio-setup.json'), MAX_INPUT_BYTES, 'studio-setup.json');
-  if (studioCfg && isPlainObject(studioCfg.routing)) {
-    const routing = studioCfg.routing;
-    const cp = isPlainObject(routing.controlPlane) ? routing.controlPlane : {};
-    localControlPlaneActive = cp.kind === 'local-llm';
-    routingPreset = sanitizeText(String(routing.workerPreset || 'unset'), 32) || 'unset';
-    crossFamilyReview = routing.crossFamilyReview === true;
-  }
+  const studioRouting = readStudioRoutingSanitized(env);
+  const hasDatasetPricing = vibesDatasetPricedRows > 0 || sessionDatasetPricedRows > 0;
+  const hasReportedPricing = vibesReportedRows > 0 || sessionReportedRows > 0 || vibesCostUsd > 0 || telemetryCostUsd > 0;
+  const pricingSource = hasDatasetPricing
+    ? 'litellm-model-pricing'
+    : (hasReportedPricing ? 'reported' : 'unavailable');
 
   return {
     vibesTokens,
-    vibesCostUsd: +vibesCostUsd.toFixed(4),
+    vibesCostUsd: roundUsd(vibesCostUsd),
     linesAdded,
     linesRemoved,
     vibesVerified,
     vibesIncidents,
     telemetrySessions,
-    telemetryCostUsd: +telemetryCostUsd.toFixed(4),
+    telemetryCostUsd: roundUsd(telemetryCostUsd),
     cacheSavingsUsd: +cacheSavingsUsd.toFixed(2),
     agentHours: +agentHours.toFixed(2),
     sessionTokens,
     localControlPlaneTokens,
     harnessTokensSaved,
     tierTokens,
-    localControlPlaneActive,
-    routingPreset,
-    crossFamilyReview,
+    localControlPlaneActive: studioRouting.localControlPlaneActive,
+    routingPreset: studioRouting.workerPreset,
+    crossFamilyReview: studioRouting.crossFamilyReview,
     decisionsLogged,
     rainmakerDecisionsLogged,
+    pricingSource,
+    pricingDatasetSynced: pricingResolver.synced,
+    pricingDatasetVersion: pricingResolver.version,
+    pricingDatasetStatus: pricingResolver.status,
+    pricedModels: [...modelBreakdown.values()],
   };
 }
 
@@ -779,14 +1156,18 @@ function computeRoiMetrics(scoredItems = [], telemetry = {}, ledger = {}, overri
 
   const totalTokens = overrides.totalTokens !== undefined
     ? overrides.totalTokens
-    : (telemetry.vibesTokens || telemetry.sessionTokens || 0);
+    : (overrides.overrideTokensTotal !== undefined
+        ? overrides.overrideTokensTotal
+        : (telemetry.vibesTokens || telemetry.sessionTokens || 0));
   const vvPerMillionTokens = totalTokens > 0
     ? +((verifiedValueTotal / totalTokens) * 1_000_000).toFixed(2)
     : 0;
 
   const totalSpendUsd = overrides.totalSpendUsd !== undefined
-    ? overrides.totalSpendUsd
-    : +((telemetry.vibesCostUsd || telemetry.telemetryCostUsd || 0)).toFixed(2);
+    ? roundUsd(overrides.totalSpendUsd)
+    : (overrides.datasetComputedSpendUsd !== undefined
+        ? roundUsd(overrides.datasetComputedSpendUsd)
+        : roundUsd(telemetry.vibesCostUsd || telemetry.telemetryCostUsd || 0));
   const budgetCapUsd = overrides.budgetCapUsd !== undefined
     ? overrides.budgetCapUsd
     : (Number(ledger.budgetCapUsd) || 25.0);
@@ -796,6 +1177,21 @@ function computeRoiMetrics(scoredItems = [], telemetry = {}, ledger = {}, overri
   const costPerOutcomeUsd = deliveredItems.length > 0
     ? +(totalSpendUsd / deliveredItems.length).toFixed(2)
     : totalSpendUsd;
+
+  let pricingSource = 'unavailable';
+  if (overrides.pricingSource === 'litellm-model-pricing') {
+    pricingSource = 'litellm-model-pricing';
+  } else if (overrides.totalSpendUsd !== undefined) {
+    pricingSource = 'reported';
+  } else if (telemetry.pricingSource === 'litellm-model-pricing') {
+    pricingSource = 'litellm-model-pricing';
+  } else if (telemetry.pricingSource === 'reported' || totalSpendUsd > 0) {
+    pricingSource = 'reported';
+  }
+
+  const pricedModels = Array.isArray(overrides.pricedModels) && overrides.pricedModels.length > 0
+    ? overrides.pricedModels
+    : (Array.isArray(telemetry.pricedModels) ? telemetry.pricedModels : []);
 
   return {
     invLlm07Enforced: true,
@@ -814,6 +1210,11 @@ function computeRoiMetrics(scoredItems = [], telemetry = {}, ledger = {}, overri
     withinBudget: totalSpendUsd <= budgetCapUsd,
     vvPerDollar,
     costPerOutcomeUsd,
+    pricingSource,
+    pricingDatasetSynced: Boolean(overrides.pricingDatasetSynced ?? telemetry.pricingDatasetSynced),
+    pricingDatasetVersion: overrides.pricingDatasetVersion ?? telemetry.pricingDatasetVersion ?? null,
+    pricingDatasetStatus: overrides.pricingDatasetStatus || telemetry.pricingDatasetStatus || 'unsynced',
+    pricedModels,
     cacheSavingsUsd: telemetry.cacheSavingsUsd || 0,
     agentHours: overrides.agentHours !== undefined ? overrides.agentHours : (telemetry.agentHours || 0),
     linesAdded: telemetry.linesAdded || 0,
@@ -965,13 +1366,78 @@ function applyFoundryOverrides(localReport, foundryData) {
   return merged;
 }
 
+function resolveInputOverridesPricing(overrides = {}, env = process.env, existingResolver = null) {
+  const hasUsage = Array.isArray(overrides.usage) && overrides.usage.length > 0;
+  const hasModel = Boolean(overrides.model);
+  if (overrides.totalSpendUsd !== undefined || (!hasUsage && !hasModel)) {
+    return overrides;
+  }
+
+  const resolver = existingResolver || createModelPricingResolver(env);
+  if (!resolver.synced) {
+    return {
+      ...overrides,
+      pricingDatasetSynced: false,
+      pricingDatasetVersion: resolver.version,
+      pricingDatasetStatus: resolver.status,
+    };
+  }
+
+  const rows = hasUsage
+    ? overrides.usage
+    : [{
+        model: overrides.model,
+        inputTokens: overrides.inputTokens || 0,
+        outputTokens: overrides.outputTokens || 0,
+        cacheReadTokens: overrides.cacheReadTokens || 0,
+        cacheWriteTokens: overrides.cacheWriteTokens || 0,
+        tokensTotal: overrides.totalTokens || 0,
+      }];
+
+  let computedSpend = 0;
+  let computedTokens = 0;
+  let datasetPricedCount = 0;
+  const modelMap = new Map();
+
+  for (const row of rows) {
+    const priced = priceTelemetryRow(row, resolver);
+    computedTokens += priced.tokens.totalTokens;
+    computedSpend += priced.costUsd;
+    if (priced.pricingSource === 'litellm-model-pricing') {
+      datasetPricedCount += 1;
+      recordPricedModel(modelMap, priced);
+    }
+  }
+
+  if (datasetPricedCount === 0) {
+    return {
+      ...overrides,
+      pricingDatasetSynced: resolver.synced,
+      pricingDatasetVersion: resolver.version,
+      pricingDatasetStatus: resolver.status,
+    };
+  }
+
+  return {
+    ...overrides,
+    ...(overrides.totalTokens === undefined && computedTokens > 0 ? { overrideTokensTotal: computedTokens } : {}),
+    datasetComputedSpendUsd: roundUsd(computedSpend),
+    pricingSource: 'litellm-model-pricing',
+    pricingDatasetSynced: resolver.synced,
+    pricingDatasetVersion: resolver.version,
+    pricingDatasetStatus: resolver.status,
+    pricedModels: [...modelMap.values()],
+  };
+}
+
 function evaluateWithEngine(inputData, telemetry, options = {}) {
   const engine = String(options.engine || 'auto').trim().toLowerCase();
   if (!VALID_ENGINES.has(engine)) {
     throw new Error(`Invalid --engine "${options.engine}": expected auto, foundry, or local`);
   }
 
-  const overrides = inputData.inputOverrides || {};
+  const rawOverrides = inputData.inputOverrides || {};
+  const overrides = resolveInputOverridesPricing(rawOverrides, options.env || process.env, options.pricingResolver);
   const scoredItems = scoreBacklog(inputData.items);
   const cutline = computeCutlineRankings(scoredItems, {
     cutRatio: overrides.cutRatio ?? options.cutRatio ?? DEFAULT_CUT_RATIO,
@@ -2057,6 +2523,418 @@ function triageInboxReadOnly(options = {}) {
   };
 }
 
+function auditTiersLeakage(options = {}) {
+  const resolvedCwd = path.resolve(options.cwd || process.cwd());
+  const env = options.env || process.env;
+  const projectBase = path.basename(resolvedCwd);
+  const pricingResolver = options.pricingResolver || createModelPricingResolver(env);
+  const studioRouting = readStudioRoutingSanitized(env);
+
+  const inputData = loadInputPayload(options.inputPath, resolvedCwd, env);
+  const scoredItems = scoreBacklog(inputData.items);
+  const verifiedValueTotal = +scoredItems.reduce((sum, it) => sum + it.verifiedValue, 0).toFixed(2);
+  const churnCappedItems = scoredItems.filter((it) => it.churnCapped);
+  const churnCappedIdSet = new Set(churnCappedItems.map((it) => it.id.toLowerCase()));
+  const churnItemById = new Map(churnCappedItems.map((it) => [it.id.toLowerCase(), it]));
+
+  let totalTokens = 0;
+  let totalSpendUsd = 0;
+  let datasetPricedRows = 0;
+  let reportedCostRows = 0;
+  let unavailableCostRows = 0;
+  let opsLocalTokens = 0;
+  let opsLeakTokens = 0;
+  let opsLeakUsd = 0;
+  let opsLeakEventCount = 0;
+  let churnLeakTokens = 0;
+  let churnLeakUsd = 0;
+  let churnLeakEventCount = 0;
+  let overlapTokens = 0;
+  let overlapSpendUsd = 0;
+  let annotationsScanned = 0;
+  let sessionsScanned = 0;
+
+  const tierSpend = {
+    leadSpec: 0,
+    buildCode: 0,
+    docsCopy: 0,
+    opsChecksAndTriage: 0,
+    unassigned: 0,
+  };
+  const tierTokens = {
+    leadSpec: 0,
+    buildCode: 0,
+    docsCopy: 0,
+    opsChecksAndTriage: 0,
+    unassigned: 0,
+  };
+
+  const modelStats = new Map();
+  const findings = [];
+  const attributedChurnIds = new Set();
+  const annotationSessionIds = new Set();
+
+  const recordModelUsage = (priced, leakedSpend, leakedTokens) => {
+    const key = (priced.model || 'unknown').toLowerCase();
+    const entry = modelStats.get(key) || {
+      model: priced.model || 'unknown',
+      provider: priced.matchedPricing ? priced.matchedPricing.provider : null,
+      isLocal: priced.isLocal,
+      pricingSource: priced.pricingSource,
+      tokens: 0,
+      spendUsd: 0,
+      leakedTokens: 0,
+      leakedSpendUsd: 0,
+    };
+    entry.tokens += priced.tokens.totalTokens;
+    entry.spendUsd = roundUsd(entry.spendUsd + priced.costUsd);
+    entry.leakedTokens += leakedTokens;
+    entry.leakedSpendUsd = roundUsd(entry.leakedSpendUsd + leakedSpend);
+    modelStats.set(key, entry);
+  };
+
+  const processTelemetryRow = (row, sourceKind) => {
+    const priced = priceTelemetryRow(row, pricingResolver);
+    const rowTokens = priced.tokens.totalTokens;
+    const rowSpend = priced.costUsd;
+    const tier = normalizeTierName(row.task_tier || row.taskTier || row.tier || '');
+    const explicitLocalTokens = toNonNegInt(row.local_tokens ?? row.localTokensUsed ?? row.control_plane_tokens ?? row.controlPlaneTokens);
+
+    const rawItemId = row.item_id ?? row.itemId ?? row.backlog_id ?? row.backlogId ?? '';
+    const itemId = typeof rawItemId === 'string' && rawItemId.trim()
+      ? sanitizeText(rawItemId.trim(), 32)
+      : '';
+    if (itemId && churnCappedIdSet.has(itemId.toLowerCase())) {
+      attributedChurnIds.add(itemId.toLowerCase());
+    }
+
+    const rowRounds = toNonNegInt(row.review_rounds ?? row.reviewRounds);
+    const rowStuckMins = Number(row.stuck_minutes ?? row.stuckMinutes) || 0;
+    const rowChurn = Boolean(
+      row.churn_capped === true ||
+      row.churnCapped === true ||
+      row.inv_llm_07 === true ||
+      isChurnCapped({ reviewRounds: rowRounds, stuckMinutes: rowStuckMins }) ||
+      (itemId && churnCappedIdSet.has(itemId.toLowerCase()))
+    );
+
+    if (rowTokens === 0 && rowSpend === 0 && !isPlainObject(row.tierTokens)) {
+      return;
+    }
+
+    totalTokens += rowTokens;
+    totalSpendUsd += rowSpend;
+
+    if (priced.pricingSource === 'litellm-model-pricing') {
+      datasetPricedRows += 1;
+    } else if (priced.pricingSource === 'reported') {
+      reportedCostRows += 1;
+    } else if (!priced.isLocal && rowTokens > 0) {
+      unavailableCostRows += 1;
+    }
+
+    if (tier) {
+      tierTokens[tier] += rowTokens;
+      tierSpend[tier] = roundUsd(tierSpend[tier] + rowSpend);
+    } else if (isPlainObject(row.tierTokens)) {
+      let distributed = 0;
+      for (const [rawK, rawVal] of Object.entries(row.tierTokens)) {
+        const canon = normalizeTierName(rawK);
+        const val = toNonNegInt(rawVal);
+        if (canon && val > 0) {
+          tierTokens[canon] += val;
+          distributed += val;
+        }
+      }
+      if (rowTokens > distributed) {
+        tierTokens.unassigned += (rowTokens - distributed);
+      }
+      tierSpend.unassigned = roundUsd(tierSpend.unassigned + rowSpend);
+    } else {
+      tierTokens.unassigned += rowTokens;
+      tierSpend.unassigned = roundUsd(tierSpend.unassigned + rowSpend);
+    }
+
+    if (priced.isLocal && (tier === 'opsChecksAndTriage' || !tier)) {
+      opsLocalTokens += rowTokens;
+    } else if (explicitLocalTokens > 0) {
+      opsLocalTokens += explicitLocalTokens;
+    }
+
+    let rowOpsLeakTokens = 0;
+    let rowOpsLeakUsd = 0;
+
+    if (tier === 'opsChecksAndTriage' && !priced.isLocal && (rowSpend > 0 || rowTokens > 0)) {
+      rowOpsLeakTokens = rowTokens;
+      rowOpsLeakUsd = rowSpend;
+    } else if (!tier && isPlainObject(row.tierTokens) && !priced.isLocal) {
+      const opsBucketTokens = toNonNegInt(row.tierTokens.opsChecksAndTriage ?? row.tierTokens.ops_checks_and_triage);
+      const paidOpsTokens = Math.max(0, opsBucketTokens - explicitLocalTokens);
+      if (paidOpsTokens > 0) {
+        rowOpsLeakTokens = paidOpsTokens;
+        if (priced.matchedPricing) {
+          const est = estimateTokenCostUsd({ totalTokens: paidOpsTokens }, priced.matchedPricing);
+          rowOpsLeakUsd = est.computable ? Math.min(rowSpend > 0 ? rowSpend : est.costUsd, est.costUsd) : 0;
+        } else if (rowSpend > 0) {
+          const paidDenom = Math.max(1, rowTokens - explicitLocalTokens);
+          rowOpsLeakUsd = roundUsd(rowSpend * Math.min(1, paidOpsTokens / paidDenom));
+        }
+      }
+    }
+
+    if (rowOpsLeakTokens > 0 || rowOpsLeakUsd > 0) {
+      opsLeakEventCount += 1;
+      opsLeakTokens += rowOpsLeakTokens;
+      opsLeakUsd += rowOpsLeakUsd;
+      findings.push({
+        type: 'ops-tier-frontier-leakage',
+        severity: 'high',
+        source: sourceKind,
+        ...(itemId ? { itemId } : {}),
+        ...(priced.model ? { model: priced.model } : {}),
+        tier: 'opsChecksAndTriage',
+        tokens: rowOpsLeakTokens,
+        leakedUsd: roundUsd(rowOpsLeakUsd),
+        pricingSource: priced.pricingSource,
+        message: `Paid frontier usage (${rowOpsLeakTokens} tok, $${roundUsd(rowOpsLeakUsd)}) on opsChecksAndTriage instead of $0 local control plane`,
+      });
+    }
+
+    let rowChurnLeakTokens = 0;
+    let rowChurnLeakUsd = 0;
+    if (rowChurn && !priced.isLocal && (rowSpend > 0 || rowTokens > 0)) {
+      rowChurnLeakTokens = rowTokens;
+      rowChurnLeakUsd = rowSpend;
+      churnLeakEventCount += 1;
+      churnLeakTokens += rowChurnLeakTokens;
+      churnLeakUsd += rowChurnLeakUsd;
+      findings.push({
+        type: 'inv-llm-07-churn-leakage',
+        severity: 'high',
+        source: sourceKind,
+        ...(itemId ? { itemId } : {}),
+        ...(priced.model ? { model: priced.model } : {}),
+        tokens: rowChurnLeakTokens,
+        leakedUsd: roundUsd(rowChurnLeakUsd),
+        pricingSource: priced.pricingSource,
+        message: `INV-LLM-07 churn-capped loop burned ${rowChurnLeakTokens} tok ($${roundUsd(rowChurnLeakUsd)}) for 0 VV`,
+      });
+    }
+
+    let rowLeakedTokens = rowOpsLeakTokens + rowChurnLeakTokens;
+    let rowLeakedUsd = rowOpsLeakUsd + rowChurnLeakUsd;
+    if (rowOpsLeakTokens > 0 && rowChurnLeakTokens > 0) {
+      const ovTok = Math.min(rowOpsLeakTokens, rowChurnLeakTokens);
+      const ovUsd = Math.min(rowOpsLeakUsd, rowChurnLeakUsd);
+      overlapTokens += ovTok;
+      overlapSpendUsd += ovUsd;
+      rowLeakedTokens -= ovTok;
+      rowLeakedUsd -= ovUsd;
+    }
+
+    recordModelUsage(priced, rowLeakedUsd, rowLeakedTokens);
+  };
+
+  const annPath = path.join(resolvedCwd, '.ai-audit', 'annotations.jsonl');
+  const annRaw = readTextSafe(annPath, MAX_TELEMETRY_BYTES, 'VIBES annotations', resolvedCwd, { strictSymlink: true });
+  if (annRaw) {
+    for (const line of annRaw.split('\n')) {
+      const t = line.trim();
+      if (!t.startsWith('{')) continue;
+      try {
+        const row = JSON.parse(t);
+        if (!isPlainObject(row)) continue;
+        annotationsScanned += 1;
+        const sid = row.session_id ?? row.sessionId;
+        const hasUsage = extractRowTokens(row).totalTokens > 0 || extractReportedCost(row).hasReported;
+        if (typeof sid === 'string' && sid.trim() && hasUsage) {
+          annotationSessionIds.add(sid.trim());
+        }
+        processTelemetryRow(row, 'annotations');
+      } catch { /* ignore malformed row */ }
+    }
+  }
+
+  for (const ns of ['rainmaker', 'neckbeard']) {
+    const sessPath = path.join(configBase(env), ns, 'telemetry', 'sessions.jsonl');
+    const sessRaw = readTextSafe(sessPath, MAX_TELEMETRY_BYTES, `${ns} telemetry sessions`, null, { strictSymlink: true });
+    if (!sessRaw) continue;
+    for (const line of sessRaw.split('\n')) {
+      const t = line.trim();
+      if (!t.startsWith('{')) continue;
+      try {
+        const row = JSON.parse(t);
+        if (!isPlainObject(row)) continue;
+        if (row.project && row.project !== projectBase) continue;
+        const sid = row.sessionId ?? row.session_id;
+        if (typeof sid === 'string' && sid.trim() && annotationSessionIds.has(sid.trim())) {
+          continue;
+        }
+        sessionsScanned += 1;
+        processTelemetryRow(row, `${ns}-sessions`);
+      } catch { /* ignore malformed row */ }
+    }
+  }
+
+  // Account for churn-capped backlog items that carry inline token/cost telemetry not seen in JSONL logs.
+  for (const item of churnCappedItems) {
+    if (attributedChurnIds.has(item.id.toLowerCase())) continue;
+    const rawItem = (inputData.items || []).find((r) => isPlainObject(r) && String(r.id || '').trim().toLowerCase() === item.id.toLowerCase());
+    if (!rawItem) continue;
+    const priced = priceTelemetryRow(rawItem, pricingResolver);
+    if (priced.isLocal || (priced.tokens.totalTokens === 0 && priced.costUsd === 0)) continue;
+    totalTokens += priced.tokens.totalTokens;
+    totalSpendUsd += priced.costUsd;
+    if (priced.pricingSource === 'litellm-model-pricing') datasetPricedRows += 1;
+    else if (priced.pricingSource === 'reported') reportedCostRows += 1;
+    churnLeakEventCount += 1;
+    churnLeakTokens += priced.tokens.totalTokens;
+    churnLeakUsd += priced.costUsd;
+    recordModelUsage(priced, priced.costUsd, priced.tokens.totalTokens);
+    findings.push({
+      type: 'inv-llm-07-churn-leakage',
+      severity: 'high',
+      source: 'ledger',
+      itemId: item.id,
+      ...(priced.model ? { model: priced.model } : {}),
+      tokens: priced.tokens.totalTokens,
+      leakedUsd: roundUsd(priced.costUsd),
+      pricingSource: priced.pricingSource,
+      message: `INV-LLM-07 churn-capped item ${item.id} burned ${priced.tokens.totalTokens} tok ($${roundUsd(priced.costUsd)}) for 0 VV`,
+    });
+  }
+
+  // Flag unattributed churn-capped backlog items (0 VV governance warning even without per-item cost).
+  for (const item of churnCappedItems) {
+    if (attributedChurnIds.has(item.id.toLowerCase())) continue;
+    const alreadyReported = findings.some((f) => f.type === 'inv-llm-07-churn-leakage' && f.itemId === item.id);
+    if (alreadyReported) continue;
+    const matchedItem = churnItemById.get(item.id.toLowerCase());
+    if (!matchedItem) continue;
+    findings.push({
+      type: 'inv-llm-07-churn-cap-active',
+      severity: 'warning',
+      source: 'ledger',
+      itemId: matchedItem.id,
+      tokens: 0,
+      leakedUsd: 0,
+      message: `Item ${matchedItem.id} hit INV-LLM-07 churn cap (${(matchedItem.churnReasons || []).join(', ') || 'churnCapped'}) -> 0 VV; PropellerHead re-slice required`,
+    });
+  }
+
+  if (!studioRouting.configured || !studioRouting.localControlPlaneActive) {
+    findings.push({
+      type: 'local-control-plane-unconfigured',
+      severity: 'warning',
+      source: 'studio-setup',
+      tokens: 0,
+      leakedUsd: 0,
+      message: 'Local $0 control plane (routing.controlPlane.kind === "local-llm") is not active in studio-setup.json',
+    });
+  }
+  if (studioRouting.taskTiers.opsChecksAndTriage && FRONTIER_TIER_LABEL_RE.test(studioRouting.taskTiers.opsChecksAndTriage)) {
+    findings.push({
+      type: 'ops-tier-routed-to-frontier',
+      severity: 'high',
+      source: 'studio-setup',
+      tokens: 0,
+      leakedUsd: 0,
+      message: `studio-setup.json routes opsChecksAndTriage to paid tier "${studioRouting.taskTiers.opsChecksAndTriage}" instead of $0 local control plane`,
+    });
+  }
+
+  totalSpendUsd = roundUsd(totalSpendUsd);
+  const opsLeakUsdRounded = roundUsd(opsLeakUsd);
+  const churnLeakUsdRounded = roundUsd(churnLeakUsd);
+  const overlapSpendRounded = roundUsd(overlapSpendUsd);
+  const rawLeakedTokens = Math.max(0, opsLeakTokens + churnLeakTokens - overlapTokens);
+  const totalLeakedTokens = totalTokens > 0 ? Math.min(totalTokens, rawLeakedTokens) : rawLeakedTokens;
+  const totalLeakedSpendUsd = roundUsd(Math.min(totalSpendUsd, Math.max(0, opsLeakUsd + churnLeakUsd - overlapSpendUsd)));
+
+  const recoverableSpendUsd = totalLeakedSpendUsd;
+  const recoverablePctOfSpend = totalSpendUsd > 0 ? +((recoverableSpendUsd / totalSpendUsd) * 100).toFixed(1) : 0;
+  const projectedSpendUsd = roundUsd(Math.max(0, totalSpendUsd - recoverableSpendUsd));
+  const currentVvPerDollar = totalSpendUsd > 0 ? +(verifiedValueTotal / totalSpendUsd).toFixed(2) : verifiedValueTotal;
+  const projectedVvPerDollar = projectedSpendUsd > 0 ? +(verifiedValueTotal / projectedSpendUsd).toFixed(2) : verifiedValueTotal;
+  const vvPerDollarDelta = +(projectedVvPerDollar - currentVvPerDollar).toFixed(2);
+  const vvPerDollarLiftPct = currentVvPerDollar > 0
+    ? +(((projectedVvPerDollar - currentVvPerDollar) / currentVvPerDollar) * 100).toFixed(1)
+    : 0;
+
+  const pricingSource = datasetPricedRows > 0
+    ? 'litellm-model-pricing'
+    : ((reportedCostRows > 0 || totalSpendUsd > 0) ? 'reported' : 'unavailable');
+
+  const recommendations = [];
+  if (opsLeakTokens > 0 || opsLeakUsdRounded > 0 || !studioRouting.opsTierConfiguredLocal) {
+    recommendations.push('Route opsChecksAndTriage (inbox triage, health checks, delta briefs) to $0 local-llm control plane');
+  }
+  if (churnLeakTokens > 0 || churnLeakUsdRounded > 0 || churnCappedItems.length > 0) {
+    recommendations.push('Enforce INV-LLM-07: halt at >3 review rounds or >20m stuck (0 VV) and trigger PropellerHead re-slice');
+  }
+  if (!pricingResolver.synced) {
+    recommendations.push('Sync litellm-model-pricing under $CREW_CONFIG_DIR/datasets/ for token-level rate auditing');
+  }
+
+  const pass = totalLeakedSpendUsd === 0 && opsLeakTokens === 0 && churnLeakTokens === 0 && churnCappedItems.length === 0;
+
+  return {
+    ok: true,
+    schemaVersion: 1,
+    gate: 'tier-roi',
+    mode: 'audit-tiers',
+    pass,
+    pricingSource,
+    pricingDatasetSynced: pricingResolver.synced,
+    pricingDatasetVersion: pricingResolver.version,
+    pricingDatasetStatus: pricingResolver.status,
+    offlineFallback: !pricingResolver.synced,
+    ledgerFound: Boolean(inputData.ledgerFound),
+    ledgerSource: inputData.ledgerSource || 'none',
+    annotationsScanned,
+    sessionsScanned,
+    verifiedValueTotal,
+    totalTokens,
+    totalSpendUsd,
+    opsLocalTokens,
+    tierTokens,
+    tierSpend,
+    studioRouting,
+    leakage: {
+      opsChecksAndTriage: {
+        events: opsLeakEventCount,
+        tokens: opsLeakTokens,
+        spendUsd: opsLeakUsdRounded,
+      },
+      invLlm07Churn: {
+        events: churnLeakEventCount,
+        churnCappedItems: churnCappedItems.length,
+        tokens: churnLeakTokens,
+        spendUsd: churnLeakUsdRounded,
+      },
+      overlapTokens,
+      overlapSpendUsd: overlapSpendRounded,
+      totalLeakedTokens,
+      totalLeakedSpendUsd,
+    },
+    recovery: {
+      recoverableSpendUsd,
+      recoverablePctOfSpend,
+      projectedSpendUsd,
+      currentVvPerDollar,
+      projectedVvPerDollar,
+      vvPerDollarDelta,
+      vvPerDollarLiftPct,
+    },
+    datasetPricedRows,
+    reportedCostRows,
+    unavailableCostRows,
+    models: [...modelStats.values()],
+    findings,
+    recommendations,
+  };
+}
+
 function selectModePayload(report, modes) {
   const activeModes = modes && modes.size > 0 ? modes : new Set(['roi']);
   const out = {
@@ -2190,6 +3068,35 @@ function buildCompactSummary(payload, outputPath, limit) {
     };
   }
 
+  if (payload.mode === 'audit-tiers') {
+    return {
+      ok: payload.ok,
+      schemaVersion: payload.schemaVersion,
+      gate: payload.gate,
+      mode: payload.mode,
+      pass: payload.pass,
+      pricingSource: payload.pricingSource,
+      pricingDatasetSynced: payload.pricingDatasetSynced,
+      pricingDatasetVersion: payload.pricingDatasetVersion,
+      pricingDatasetStatus: payload.pricingDatasetStatus,
+      offlineFallback: payload.offlineFallback,
+      verifiedValueTotal: payload.verifiedValueTotal,
+      totalTokens: payload.totalTokens,
+      totalSpendUsd: payload.totalSpendUsd,
+      opsLocalTokens: payload.opsLocalTokens,
+      studioRouting: payload.studioRouting,
+      leakage: payload.leakage,
+      recovery: payload.recovery,
+      modelsCount: Array.isArray(payload.models) ? payload.models.length : 0,
+      models: Array.isArray(payload.models) && limit > 0 ? payload.models.slice(0, limit) : [],
+      findingsCount: Array.isArray(payload.findings) ? payload.findings.length : 0,
+      findings: Array.isArray(payload.findings) && limit > 0 ? payload.findings.slice(0, limit) : [],
+      recommendations: Array.isArray(payload.recommendations) ? payload.recommendations.slice(0, Math.max(1, limit)) : [],
+      truncated: true,
+      outputPath,
+    };
+  }
+
   const summary = {
     ok: payload.ok,
     schemaVersion: payload.schemaVersion,
@@ -2203,7 +3110,11 @@ function buildCompactSummary(payload, outputPath, limit) {
     outputPath,
   };
 
-  if (payload.roi) summary.roi = payload.roi;
+  if (payload.roi) {
+    summary.roi = Array.isArray(payload.roi.pricedModels) && payload.roi.pricedModels.length > limit
+      ? { ...payload.roi, pricedModelsCount: payload.roi.pricedModels.length, pricedModels: limit > 0 ? payload.roi.pricedModels.slice(0, limit) : [] }
+      : payload.roi;
+  }
   if (payload.pace) summary.pace = payload.pace;
   if (payload.cutlineSummary) summary.cutlineSummary = payload.cutlineSummary;
 
@@ -2229,6 +3140,9 @@ function buildCompactSummary(payload, outputPath, limit) {
   }
   if (payload.triageInbox) {
     summary.triageInbox = buildCompactSummary(payload.triageInbox, outputPath, limit);
+  }
+  if (payload.auditTiers) {
+    summary.auditTiers = buildCompactSummary(payload.auditTiers, outputPath, limit);
   }
 
   if (Array.isArray(payload.items)) {
@@ -2365,13 +3279,27 @@ function formatHumanSummary(report, outputPath = null) {
     return lines.join('\n').slice(0, MAX_STDOUT_BYTES - 1);
   }
 
+  if (report.mode === 'audit-tiers') {
+    const l = report.leakage || {};
+    const rec = report.recovery || {};
+    const ops = l.opsChecksAndTriage || {};
+    const churn = l.invLlm07Churn || {};
+    const lines = [
+      `RainMaker Tier ROI Audit (--audit-tiers): ${report.pass ? 'PASS' : 'LEAKAGE_DETECTED'} | pricing=${report.pricingSource || 'unavailable'} (synced=${Boolean(report.pricingDatasetSynced)})`,
+      `Spend: $${report.totalSpendUsd} (${report.totalTokens} tok) | Leaked: $${l.totalLeakedSpendUsd || 0} (ops=$${ops.spendUsd || 0}/${ops.tokens || 0} tok, churn=$${churn.spendUsd || 0}/${churn.tokens || 0} tok)`,
+      `Recovery: -$${rec.recoverableSpendUsd || 0} (${rec.recoverablePctOfSpend || 0}%) | VV/$: ${rec.currentVvPerDollar || 0} -> ${rec.projectedVvPerDollar || 0} (+${rec.vvPerDollarDelta || 0})`,
+    ];
+    if (outputPath) lines.push(`Full report: ${outputPath}`);
+    return lines.join('\n').slice(0, MAX_STDOUT_BYTES - 1);
+  }
+
   const lines = [
     `RainMaker ROI Engine (${report.evaluatorSource || '3-gate'}, engine=${report.engineRequested || 'local'}${report.foundryFallback ? `, fallback=${report.foundryReason}` : ''})`,
   ];
   if (report.roi) {
     const r = report.roi;
     lines.push(
-      `ROI: VV=${r.verifiedValueTotal} | VV/1M tok=${r.vvPerMillionTokens} (${r.totalTokens} tok) | Spend=$${r.totalSpendUsd}/$${r.budgetCapUsd} | VV/$=${r.vvPerDollar} | INV-LLM-07 churn-capped=${r.churnCappedCount}`
+      `ROI: VV=${r.verifiedValueTotal} | VV/1M tok=${r.vvPerMillionTokens} (${r.totalTokens} tok) | Spend=$${r.totalSpendUsd}/$${r.budgetCapUsd} (${r.pricingSource || 'unavailable'}) | VV/$=${r.vvPerDollar} | INV-LLM-07 churn-capped=${r.churnCappedCount}`
     );
   }
   if (report.pace) {
@@ -2394,6 +3322,11 @@ function formatHumanSummary(report, outputPath = null) {
   }
   if (report.triageInbox) {
     lines.push(`Valuable (--triage-inbox): ${report.triageInbox.pass ? 'PASS' : 'FAIL'} (unique=${report.triageInbox.deduplicatedCount}, censorshipViolations=${report.triageInbox.censorshipViolationCount})`);
+  }
+  if (report.auditTiers) {
+    const r = report.auditTiers.recovery || {};
+    const l = report.auditTiers.leakage || {};
+    lines.push(`Tier Audit (--audit-tiers): ${report.auditTiers.pass ? 'PASS' : 'LEAKAGE'} (leaked=$${l.totalLeakedSpendUsd || 0}, VV/$ +${r.vvPerDollarDelta || 0})`);
   }
   if (Array.isArray(report.items) && report.items.length > 0) {
     const top = report.items.slice(0, 5).map((it) => `${it.id}[${it.priority} score=${it.valueScore} vv=${it.verifiedValue}]`).join(', ');
@@ -2441,6 +3374,8 @@ function parseCliArgs(argv = []) {
       modes.add('audit-delivery');
     } else if (arg === '--triage-inbox') {
       modes.add('triage-inbox');
+    } else if (arg === '--audit-tiers') {
+      modes.add('audit-tiers');
     } else if (arg === '--json') {
       json = true;
     } else if (arg === '-h' || arg === '--help') {
@@ -2489,7 +3424,7 @@ function parseCliArgs(argv = []) {
 function cliHelpText() {
   return [
     'Usage: node engine/roi-calc.js [--score] [--cutline] [--pace] [--roi]',
-    '  [--check-diff [--base <ref>]] [--audit-delivery [--id <VAL-XX>]] [--triage-inbox]',
+    '  [--check-diff [--base <ref>]] [--audit-delivery [--id <VAL-XX>]] [--triage-inbox] [--audit-tiers]',
     '  [--engine auto|foundry|local] [--input <path>] [--out <path>] [--cwd <path>] [--json]',
   ].join('\n');
 }
@@ -2523,6 +3458,7 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
     const hasCheckDiff = opts.modes.has('check-diff');
     const hasAuditDelivery = opts.modes.has('audit-delivery');
     const hasTriageInbox = opts.modes.has('triage-inbox');
+    const hasAuditTiers = opts.modes.has('audit-tiers');
 
     let selected;
     let defaultOutPath = path.join('.local', 'roi-report.json');
@@ -2537,6 +3473,9 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
       } else if (hasTriageInbox) {
         selected = triageInboxReadOnly({ cwd: resolvedCwd, inputPath: opts.inputPath });
         defaultOutPath = path.join('.local', 'triage-inbox-report.json');
+      } else if (hasAuditTiers) {
+        selected = auditTiersLeakage({ cwd: resolvedCwd, env, inputPath: opts.inputPath });
+        defaultOutPath = path.join('.local', 'audit-tiers-report.json');
       }
     } else {
       let basePayload = { ok: true, schemaVersion: 1, modes: [...opts.modes] };
@@ -2562,11 +3501,15 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
       if (hasTriageInbox) {
         basePayload.triageInbox = triageInboxReadOnly({ cwd: resolvedCwd, inputPath: opts.inputPath });
       }
-      if (hasCheckDiff || hasAuditDelivery || hasTriageInbox) {
+      if (hasAuditTiers) {
+        basePayload.auditTiers = auditTiersLeakage({ cwd: resolvedCwd, env, inputPath: opts.inputPath });
+      }
+      if (hasCheckDiff || hasAuditDelivery || hasTriageInbox || hasAuditTiers) {
         basePayload.pass = (
           (basePayload.checkDiff ? basePayload.checkDiff.pass : true) &&
           (basePayload.auditDelivery ? basePayload.auditDelivery.pass : true) &&
-          (basePayload.triageInbox ? basePayload.triageInbox.pass : true)
+          (basePayload.triageInbox ? basePayload.triageInbox.pass : true) &&
+          (basePayload.auditTiers ? basePayload.auditTiers.pass : true)
         );
       }
       selected = basePayload;
@@ -2632,6 +3575,10 @@ module.exports = {
   auditDeliveryGate,
   detectCensorshipViolation,
   triageInboxReadOnly,
+  createModelPricingResolver,
+  estimateTokenCostUsd,
+  readStudioRoutingSanitized,
+  auditTiersLeakage,
   selectModePayload,
   enforceBoundedJsonOutput,
   formatHumanSummary,
