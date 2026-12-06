@@ -2,7 +2,7 @@
   "shared": true,
   "persona": "valentina",
   "northStar": "Smallest scope that delivers measurable user and business value across all 9 AI coding harnesses with verified token ROI",
-  "activeOutcome": "Adopt Crew Operational Upgrade: 1-line DECISIONS.md thin-brief calls, INV-LLM-07 watchdog & max-3-round 0 VV churn caps, and $0 local control-plane cost-shaped tier ROI",
+  "activeOutcome": "Deliver RainMaker Tooling & Capability Upgrade: deterministic ROI/datasets/connectors engines, safe opt-in tool installer, on-demand skill wiring, and automated standby context-budget guardrails",
   "targetSegment": "Product-minded engineers, tech leads, founders, and multi-agent AI dev teams",
   "cutline": [
     "No external npm runtime dependencies or network calls in hooks",
@@ -63,11 +63,31 @@
       "acceptanceProof": "npm test && crew-bench persona-contract --repo . 100% PASS (exit 0) with AGENTS.md <= 110 lines and solo session-start <= 1100 tokens",
       "status": "delivered",
       "deliveredAtIso": "2026-11-24T05:45:00.000Z"
+    },
+    {
+      "id": "VAL-04",
+      "title": "RainMaker Tooling & Capability Upgrade: deterministic ROI/datasets/connectors engines, zero-standby skill wiring, crew-persona tooling metadata, safe tool installer, and context-budget guardrails",
+      "userImpact": 10,
+      "urgency": 9,
+      "ePatchHours": 1.0,
+      "newBridges": 0,
+      "valueScore": 90.0,
+      "priority": "P1",
+      "assignedTo": [
+        "rainmaker",
+        "propellerhead",
+        "neckbeard",
+        "edgelord"
+      ],
+      "acceptanceProof": "npm test (92/92 pass, 0 fail, 0 skip) && node scripts/install-tools.js --check --json && node engine/roi-calc.js --roi --json && node engine/datasets.js --list --json && node engine/connectors.js --list --json && node scripts/install-all.js --dry-run && npm pack --dry-run (all exit 0; 0 hardcoded local paths)",
+      "status": "delivered",
+      "deliveredAtIso": "2026-12-05T19:16:00.000Z"
     }
   ],
   "valueLearnings": [
     "Single-owner .rainmaker.json + append-only .rainmaker-inbox.jsonl eliminates multi-agent write races while keeping Value Val as sole backlog gatekeeper",
     "Unified $CREW_CONFIG_DIR 3-tier memory with hard enclave walls, anti-memory-poisoning gates, and shell: false hermetic installation keeps cross-session learning safe and zero-dependency",
-    "Enforcing 0 VV on >3 review rounds or >20m stuck slices (INV-LLM-07) and offloading routine triage/interviews to $0 local LLM control plane maximizes VV/$"
+    "Enforcing 0 VV on >3 review rounds or >20m stuck slices (INV-LLM-07) and offloading routine triage/interviews to $0 local LLM control plane maximizes VV/$",
+    "On-demand zero-standby engines (<=8 KiB JSON stdout), <=140B skill frontmatter descriptions, 0-byte standby hooks, and automated test/context-budget.test.js guardrails deliver deterministic ROI/datasets/connectors capabilities with zero context bloat"
   ]
 }
