@@ -1060,25 +1060,26 @@ function parseDatasetRecords(entryPath, rawText, primaryKey = 'id') {
   return [];
 }
 
+const FILTER_OPS = ['~=', '>=', '<=', '=', '>', '<'];
+
 function parseFilterExpr(expr) {
   if (typeof expr !== 'string' || !expr.trim()) {
     throw createCodedError('Invalid --filter: must be non-empty key=value', 'CLI_ARG_ERROR');
   }
-  const approxIdx = expr.indexOf('~=');
-  const eqIdx = expr.indexOf('=');
-  let op = '=';
-  let splitIdx = eqIdx;
-  let opLen = 1;
-  if (approxIdx !== -1 && (eqIdx === -1 || approxIdx < eqIdx)) {
-    op = '~=';
-    splitIdx = approxIdx;
-    opLen = 2;
+  let op = null;
+  let splitIdx = -1;
+  for (const candidateOp of FILTER_OPS) {
+    const idx = expr.indexOf(candidateOp);
+    if (idx !== -1 && (splitIdx === -1 || idx < splitIdx || (idx === splitIdx && candidateOp.length > op.length))) {
+      op = candidateOp;
+      splitIdx = idx;
+    }
   }
-  if (splitIdx <= 0) {
-    throw createCodedError(`Invalid --filter "${expr}": expected key=value or key~=value`, 'CLI_ARG_ERROR');
+  if (!op || splitIdx <= 0) {
+    throw createCodedError(`Invalid --filter "${expr}": expected key=value, key~=value, or numeric comparison`, 'CLI_ARG_ERROR');
   }
   const field = expr.slice(0, splitIdx).trim();
-  const value = expr.slice(splitIdx + opLen).trim();
+  const value = expr.slice(splitIdx + op.length).trim();
   if (!field) {
     throw createCodedError(`Invalid --filter "${expr}": empty field name`, 'CLI_ARG_ERROR');
   }
@@ -1086,13 +1087,22 @@ function parseFilterExpr(expr) {
   if (segments.some((seg) => !seg || FORBIDDEN_FILTER_SEGMENTS.has(seg))) {
     throw createCodedError(`Refusing unsafe filter field "${field}"`, 'CLI_ARG_ERROR');
   }
-  return { field, op, value };
+  const numericValue = value === '' ? NaN : Number(value);
+  return {
+    field,
+    segments,
+    op,
+    value,
+    lowerValue: value.toLowerCase(),
+    numericValue,
+  };
 }
 
-function readRecordField(record, field) {
-  const parts = field.split('.');
+function readRecordField(record, fieldOrSegments) {
+  const parts = Array.isArray(fieldOrSegments) ? fieldOrSegments : String(fieldOrSegments).split('.');
   let cur = record;
-  for (const part of parts) {
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
     if (!cur || typeof cur !== 'object' || !Object.prototype.hasOwnProperty.call(cur, part)) {
       return undefined;
     }
@@ -1102,15 +1112,21 @@ function readRecordField(record, field) {
 }
 
 function recordMatchesFilters(record, parsedFilters) {
-  for (const f of parsedFilters) {
-    const val = readRecordField(record, f.field);
+  for (let i = 0; i < parsedFilters.length; i += 1) {
+    const f = parsedFilters[i];
+    const val = readRecordField(record, f.segments || f.field);
     if (val === undefined || val === null) return false;
-    const lhs = String(val).toLowerCase();
-    const rhs = f.value.toLowerCase();
     if (f.op === '~=') {
-      if (!lhs.includes(rhs)) return false;
-    } else if (lhs !== rhs) {
-      return false;
+      if (!String(val).toLowerCase().includes(f.lowerValue)) return false;
+    } else if (f.op === '=') {
+      if (String(val).toLowerCase() !== f.lowerValue) return false;
+    } else {
+      const lhsNum = typeof val === 'number' ? val : (String(val).trim() === '' ? NaN : Number(val));
+      if (!Number.isFinite(lhsNum) || !Number.isFinite(f.numericValue)) return false;
+      if (f.op === '>=' && !(lhsNum >= f.numericValue)) return false;
+      if (f.op === '<=' && !(lhsNum <= f.numericValue)) return false;
+      if (f.op === '>' && !(lhsNum > f.numericValue)) return false;
+      if (f.op === '<' && !(lhsNum < f.numericValue)) return false;
     }
   }
   return true;
@@ -1255,6 +1271,18 @@ function queryDataset(options = {}) {
   };
 }
 
+const MODEL_DATE_SUFFIX_RE = /(?:(?:[-@])(?:20\d{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12]\d|3[01]))|-latest|-v\d+:\d+)$/i;
+
+function stripModelDateAlias(modelName) {
+  let cur = String(modelName || '').trim().toLowerCase();
+  for (let i = 0; i < 2; i += 1) {
+    const next = cur.replace(MODEL_DATE_SUFFIX_RE, '');
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
 function toFiniteCost(val) {
   if (val === undefined || val === null || val === '') return null;
   const n = Number(val);
@@ -1270,6 +1298,26 @@ function normalizePricingRecord(record) {
   const cacheWriteCostPerToken = toFiniteCost(
     record.cache_creation_input_token_cost ?? record.cacheCreationInputTokenCost ?? record.cache_write_cost_per_token
   );
+  const inputCostPerTokenAbove200k = toFiniteCost(
+    record.input_cost_per_token_above_200k_tokens ??
+    record.inputCostPerTokenAbove200kTokens ??
+    record.inputCostPerTokenAbove200k
+  );
+  const outputCostPerTokenAbove200k = toFiniteCost(
+    record.output_cost_per_token_above_200k_tokens ??
+    record.outputCostPerTokenAbove200kTokens ??
+    record.outputCostPerTokenAbove200k
+  );
+  const cacheReadCostPerTokenAbove200k = toFiniteCost(
+    record.cache_read_input_token_cost_above_200k_tokens ??
+    record.cacheReadInputTokenCostAbove200kTokens ??
+    record.cacheReadCostPerTokenAbove200k
+  );
+  const cacheWriteCostPerTokenAbove200k = toFiniteCost(
+    record.cache_creation_input_token_cost_above_200k_tokens ??
+    record.cacheCreationInputTokenCostAbove200kTokens ??
+    record.cacheWriteCostPerTokenAbove200k
+  );
   return {
     provider: typeof record.litellm_provider === 'string'
       ? record.litellm_provider
@@ -1278,72 +1326,169 @@ function normalizePricingRecord(record) {
     outputCostPerToken,
     cacheReadCostPerToken,
     cacheWriteCostPerToken,
+    inputCostPerTokenAbove200k,
+    outputCostPerTokenAbove200k,
+    cacheReadCostPerTokenAbove200k,
+    cacheWriteCostPerTokenAbove200k,
     maxInputTokens: toFiniteCost(record.max_input_tokens ?? record.maxInputTokens),
     maxOutputTokens: toFiniteCost(record.max_output_tokens ?? record.maxOutputTokens),
   };
 }
 
-function lookupModelPricing(modelName, options = {}) {
-  const env = options.env || process.env;
-  const requested = typeof modelName === 'string' ? modelName.trim() : '';
-  const loaded = loadVerifiedDatasetRecords('litellm-model-pricing', { env });
+function shouldReplaceAliasEntry(existing, candidate) {
+  if (!existing) return true;
+  if (existing.isCanonicalUndated !== candidate.isCanonicalUndated) {
+    return candidate.isCanonicalUndated;
+  }
+  if (existing.hasProviderPrefix !== candidate.hasProviderPrefix) {
+    return !candidate.hasProviderPrefix;
+  }
+  return candidate.lower > existing.lower;
+}
 
-  if (!loaded.synced) {
-    return {
-      found: false,
-      synced: false,
-      pricingSource: 'unavailable',
-      version: null,
-      model: requested || null,
-      pricing: null,
+function createModelPricingIndex(records = [], meta = {}) {
+  const synced = meta.synced !== undefined ? Boolean(meta.synced) : true;
+  const version = meta.version !== undefined ? meta.version : null;
+
+  const exactMap = new Map();
+  const lowerMap = new Map();
+  const bareMap = new Map();
+  const strippedLowerMap = new Map();
+  const strippedBareMap = new Map();
+  const providerBareMap = new Map();
+  const providerStrippedBareMap = new Map();
+
+  for (let i = 0; i < records.length; i += 1) {
+    const rec = records[i];
+    if (!isPlainObject(rec)) continue;
+    const rawModel = String(rec.model || '').trim();
+    if (!rawModel) continue;
+    const pricing = normalizePricingRecord(rec);
+    const lower = rawModel.toLowerCase();
+    const slashIdx = lower.lastIndexOf('/');
+    const bareLower = slashIdx !== -1 ? lower.slice(slashIdx + 1) : lower;
+    const strippedLower = stripModelDateAlias(lower);
+    const strippedBare = stripModelDateAlias(bareLower);
+    const entry = {
+      model: rawModel,
+      lower,
+      hasProviderPrefix: slashIdx !== -1,
+      isCanonicalUndated: strippedBare === bareLower,
+      pricing,
     };
+
+    if (!exactMap.has(rawModel)) exactMap.set(rawModel, entry);
+    if (!lowerMap.has(lower)) lowerMap.set(lower, entry);
+
+    if (!bareMap.has(bareLower) || (!entry.hasProviderPrefix && bareMap.get(bareLower).hasProviderPrefix)) {
+      bareMap.set(bareLower, entry);
+    }
+
+    if (shouldReplaceAliasEntry(strippedLowerMap.get(strippedLower), entry)) {
+      strippedLowerMap.set(strippedLower, entry);
+    }
+    if (shouldReplaceAliasEntry(strippedBareMap.get(strippedBare), entry)) {
+      strippedBareMap.set(strippedBare, entry);
+    }
+
+    if (pricing.provider) {
+      const prov = pricing.provider.trim().toLowerCase();
+      if (prov) {
+        const provBareKey = `${prov}/${bareLower}`;
+        if (!providerBareMap.has(provBareKey)) {
+          providerBareMap.set(provBareKey, entry);
+        }
+        const provStrippedKey = `${prov}/${strippedBare}`;
+        if (shouldReplaceAliasEntry(providerStrippedBareMap.get(provStrippedKey), entry)) {
+          providerStrippedBareMap.set(provStrippedKey, entry);
+        }
+      }
+    }
   }
 
-  if (!requested) {
+  function lookup(modelName) {
+    const requested = typeof modelName === 'string' ? modelName.trim() : '';
+    if (!synced) {
+      return {
+        found: false,
+        synced: false,
+        pricingSource: 'unavailable',
+        version: null,
+        model: requested || null,
+        pricing: null,
+      };
+    }
+    if (!requested) {
+      return {
+        found: false,
+        synced: true,
+        pricingSource: 'litellm-model-pricing',
+        version,
+        model: null,
+        pricing: null,
+      };
+    }
+
+    const lower = requested.toLowerCase();
+    const slashIdx = lower.lastIndexOf('/');
+    const hasPrefix = slashIdx !== -1;
+    const prefix = hasPrefix ? lower.slice(0, slashIdx) : '';
+    const bareLower = hasPrefix ? lower.slice(slashIdx + 1) : lower;
+    const strippedLower = stripModelDateAlias(lower);
+    const strippedBare = stripModelDateAlias(bareLower);
+
+    const match = (
+      exactMap.get(requested) ||
+      lowerMap.get(lower) ||
+      strippedLowerMap.get(strippedLower) ||
+      (hasPrefix ? providerBareMap.get(`${prefix}/${bareLower}`) : null) ||
+      (hasPrefix ? providerStrippedBareMap.get(`${prefix}/${strippedBare}`) : null) ||
+      bareMap.get(bareLower) ||
+      strippedBareMap.get(strippedBare) ||
+      null
+    );
+
+    if (!match) {
+      return {
+        found: false,
+        synced: true,
+        pricingSource: 'litellm-model-pricing',
+        version,
+        model: requested,
+        pricing: null,
+      };
+    }
+
     return {
-      found: false,
+      found: true,
       synced: true,
       pricingSource: 'litellm-model-pricing',
-      version: loaded.version,
-      model: null,
-      pricing: null,
-    };
-  }
-
-  const lower = requested.toLowerCase();
-  const bareLower = lower.includes('/') ? lower.split('/').pop() : lower;
-
-  let match = loaded.records.find((r) => String(r.model || '').trim() === requested);
-  if (!match) {
-    match = loaded.records.find((r) => String(r.model || '').trim().toLowerCase() === lower);
-  }
-  if (!match) {
-    match = loaded.records.find((r) => {
-      const m = String(r.model || '').trim().toLowerCase();
-      const mBare = m.includes('/') ? m.split('/').pop() : m;
-      return mBare === bareLower;
-    });
-  }
-
-  if (!match) {
-    return {
-      found: false,
-      synced: true,
-      pricingSource: 'litellm-model-pricing',
-      version: loaded.version,
-      model: requested,
-      pricing: null,
+      version,
+      model: match.model,
+      pricing: match.pricing,
     };
   }
 
   return {
-    found: true,
-    synced: true,
-    pricingSource: 'litellm-model-pricing',
-    version: loaded.version,
-    model: String(match.model || requested),
-    pricing: normalizePricingRecord(match),
+    synced,
+    version,
+    recordCount: exactMap.size,
+    lookup,
   };
+}
+
+function loadModelPricingIndex(options = {}) {
+  const env = options.env || process.env;
+  const loaded = loadVerifiedDatasetRecords('litellm-model-pricing', { env });
+  if (!loaded.synced) {
+    return createModelPricingIndex([], { synced: false, version: null });
+  }
+  return createModelPricingIndex(loaded.records, { synced: true, version: loaded.version });
+}
+
+function lookupModelPricing(modelName, options = {}) {
+  const index = options.pricingIndex || loadModelPricingIndex(options);
+  return index.lookup(modelName);
 }
 
 function buildCompactSummary(payload, outputPath, limit) {
@@ -1778,6 +1923,10 @@ module.exports = {
   invokeCrewDatasetsQuery,
   loadVerifiedDatasetRecords,
   queryDataset,
+  stripModelDateAlias,
+  normalizePricingRecord,
+  createModelPricingIndex,
+  loadModelPricingIndex,
   lookupModelPricing,
   enforceBoundedJsonOutput,
   formatHumanSummary,

@@ -22,6 +22,7 @@ const {
   RAINMAKER_FILE,
   RAINMAKER_INBOX_FILE,
   DECISIONS_FILE,
+  FENCED_UNTRUSTED_RE,
   parseEPatchHours,
   isSafeGateProposal,
   priorityFromScore,
@@ -40,12 +41,13 @@ const {
 } = require('../hooks/tooling');
 const {
   isEnclaveEnabled,
-  lookupModelPricing,
+  loadModelPricingIndex,
 } = require('./datasets');
 
 const MAX_STDOUT_BYTES = 8192;
 const MAX_INPUT_BYTES = 2 * 1024 * 1024;
 const MAX_TELEMETRY_BYTES = 4 * 1024 * 1024;
+const LONG_CONTEXT_THRESHOLD = 200_000;
 const DEFAULT_CUT_RATIO = 0.8;
 const VALID_ENGINES = new Set(['auto', 'foundry', 'local']);
 const VALID_STATUSES = new Set(['approved', 'in_progress', 'delivered', 'deferred', 'cut', 'pending']);
@@ -57,7 +59,8 @@ const GIT_MAX_BUFFER = 2 * 1024 * 1024;
 const CLOSED_FAULT_STATUSES = new Set(['resolved', 'closed', 'dismissed', 'remediated', 'fixed', 'verified']);
 const FAILING_GLASS_STATUSES = new Set(['fail', 'failed', 'failing', 'blocked', 'broken', 'red', 'error', 'unverified', 'missing']);
 const LOCAL_MODEL_RE = /^(?:local|ollama|lmstudio|lm-studio|mlx|llama\.cpp|vllm)(?:\/|:|$)/i;
-const FRONTIER_TIER_LABEL_RE = /(?:frontier|paid|opus|sonnet|gpt-?5|gpt-?4|o1|o3|o4|pro\b|cloud)/i;
+const FRONTIER_TIER_LABEL_RE = /\b(?:frontier|paid|opus|sonnet|haiku|claude|gemini|gpt-?5|gpt-?4|o1|o3|o4|pro|cloud)\b/i;
+const LOCAL_TIER_LABEL_RE = /^(?:local|ollama|lmstudio|lm-studio|mlx|llama\.cpp|vllm|deterministic)(?:$|[\s/:_-]|(?=\d))/i;
 const CANONICAL_TIER_MAP = Object.freeze({
   leadspec: 'leadSpec',
   lead_spec: 'leadSpec',
@@ -200,12 +203,13 @@ function createModelPricingResolver(env = process.env) {
   let status = 'unsynced';
   let version = null;
   let errorCode = null;
+  let pricingIndex = null;
 
   try {
-    const probe = lookupModelPricing('', { env });
-    synced = Boolean(probe && probe.synced);
+    pricingIndex = loadModelPricingIndex({ env });
+    synced = Boolean(pricingIndex && pricingIndex.synced);
     status = synced ? 'verified' : 'unsynced';
-    version = probe && probe.version ? probe.version : null;
+    version = pricingIndex && pricingIndex.version ? pricingIndex.version : null;
   } catch (err) {
     if (err && (err.code === 'SYMLINK_REFUSED' || err.code === 'PATH_TRAVERSAL_REFUSED')) {
       throw err;
@@ -225,7 +229,7 @@ function createModelPricingResolver(env = process.env) {
 
   function lookup(modelName) {
     const requested = typeof modelName === 'string' ? modelName.trim() : '';
-    if (!synced || !requested) {
+    if (!synced || !pricingIndex || !requested) {
       return {
         found: false,
         synced,
@@ -240,27 +244,7 @@ function createModelPricingResolver(env = process.env) {
       return cache.get(cacheKey);
     }
 
-    let res;
-    try {
-      res = lookupModelPricing(requested, { env });
-    } catch (err) {
-      if (err && (err.code === 'SYMLINK_REFUSED' || err.code === 'PATH_TRAVERSAL_REFUSED')) {
-        throw err;
-      }
-      if (err && (err.code === 'CHECKSUM_MISMATCH' || err.code === 'MANIFEST_INVALID')) {
-        synced = false;
-        status = 'tampered';
-        errorCode = err.code;
-      }
-      res = {
-        found: false,
-        synced: false,
-        pricingSource: 'unavailable',
-        version: null,
-        model: requested,
-        pricing: null,
-      };
-    }
+    const res = pricingIndex.lookup(requested);
     cache.set(cacheKey, res);
     return res;
   }
@@ -276,22 +260,27 @@ function createModelPricingResolver(env = process.env) {
 
 function estimateTokenCostUsd(tokensObj = {}, pricing = null) {
   if (!isPlainObject(pricing)) {
-    return { computable: false, costUsd: 0, cacheSavingsUsd: 0 };
+    return { computable: false, costUsd: 0, cacheSavingsUsd: 0, pricingTier: 'standard' };
   }
-  const hasIn = pricing.inputCostPerToken !== null && Number.isFinite(Number(pricing.inputCostPerToken));
-  const hasOut = pricing.outputCostPerToken !== null && Number.isFinite(Number(pricing.outputCostPerToken));
-  if (!hasIn && !hasOut) {
-    return { computable: false, costUsd: 0, cacheSavingsUsd: 0 };
+  const baseHasIn = pricing.inputCostPerToken !== null && Number.isFinite(Number(pricing.inputCostPerToken));
+  const baseHasOut = pricing.outputCostPerToken !== null && Number.isFinite(Number(pricing.outputCostPerToken));
+  const hasAboveIn = pricing.inputCostPerTokenAbove200k !== null && Number.isFinite(Number(pricing.inputCostPerTokenAbove200k));
+  const hasAboveOut = pricing.outputCostPerTokenAbove200k !== null && Number.isFinite(Number(pricing.outputCostPerTokenAbove200k));
+  if (!baseHasIn && !baseHasOut && !hasAboveIn && !hasAboveOut) {
+    return { computable: false, costUsd: 0, cacheSavingsUsd: 0, pricingTier: 'standard' };
   }
 
-  const pIn = hasIn ? Number(pricing.inputCostPerToken) : Number(pricing.outputCostPerToken);
-  const pOut = hasOut ? Number(pricing.outputCostPerToken) : Number(pricing.inputCostPerToken);
-  const pCacheRead = pricing.cacheReadCostPerToken !== null && Number.isFinite(Number(pricing.cacheReadCostPerToken))
-    ? Number(pricing.cacheReadCostPerToken)
-    : pIn;
-  const pCacheWrite = pricing.cacheWriteCostPerToken !== null && Number.isFinite(Number(pricing.cacheWriteCostPerToken))
-    ? Number(pricing.cacheWriteCostPerToken)
-    : pIn;
+  const baseIn = baseHasIn
+    ? Number(pricing.inputCostPerToken)
+    : (baseHasOut ? Number(pricing.outputCostPerToken) : Number(pricing.inputCostPerTokenAbove200k));
+  const baseOut = baseHasOut
+    ? Number(pricing.outputCostPerToken)
+    : (baseHasIn ? Number(pricing.inputCostPerToken) : Number(pricing.outputCostPerTokenAbove200k));
+  const baseHasCacheRead = pricing.cacheReadCostPerToken !== null && Number.isFinite(Number(pricing.cacheReadCostPerToken));
+  const baseHasCacheWrite = pricing.cacheWriteCostPerToken !== null && Number.isFinite(Number(pricing.cacheWriteCostPerToken));
+  const hasAboveCacheRead = pricing.cacheReadCostPerTokenAbove200k !== null && Number.isFinite(Number(pricing.cacheReadCostPerTokenAbove200k));
+  const hasAboveCacheWrite = pricing.cacheWriteCostPerTokenAbove200k !== null && Number.isFinite(Number(pricing.cacheWriteCostPerTokenAbove200k));
+  const hasAbove200kRate = hasAboveIn || hasAboveOut || hasAboveCacheRead || hasAboveCacheWrite;
 
   const inputTokens = toNonNegInt(tokensObj.inputTokens);
   const outputTokens = toNonNegInt(tokensObj.outputTokens);
@@ -299,22 +288,44 @@ function estimateTokenCostUsd(tokensObj = {}, pricing = null) {
   const cacheWriteTokens = toNonNegInt(tokensObj.cacheWriteTokens);
   const totalTokens = toNonNegInt(tokensObj.totalTokens);
 
+  const hasGranular = inputTokens > 0 || outputTokens > 0 || cacheReadTokens > 0 || cacheWriteTokens > 0;
+  const promptContextTokens = hasGranular
+    ? (inputTokens + cacheReadTokens + cacheWriteTokens)
+    : Math.floor(totalTokens * 0.75);
+  const useAbove200k = promptContextTokens > LONG_CONTEXT_THRESHOLD;
+
+  const pIn = (useAbove200k && hasAboveIn) ? Number(pricing.inputCostPerTokenAbove200k) : baseIn;
+  const pOut = (useAbove200k && hasAboveOut) ? Number(pricing.outputCostPerTokenAbove200k) : baseOut;
+  const pCacheRead = useAbove200k
+    ? (hasAboveCacheRead
+        ? Number(pricing.cacheReadCostPerTokenAbove200k)
+        : (baseHasCacheRead ? Number(pricing.cacheReadCostPerToken) : pIn))
+    : (baseHasCacheRead ? Number(pricing.cacheReadCostPerToken) : pIn);
+  const pCacheWrite = useAbove200k
+    ? (hasAboveCacheWrite
+        ? Number(pricing.cacheWriteCostPerTokenAbove200k)
+        : (baseHasCacheWrite ? Number(pricing.cacheWriteCostPerToken) : pIn))
+    : (baseHasCacheWrite ? Number(pricing.cacheWriteCostPerToken) : pIn);
+
   let costUsd = 0;
   let cacheSavingsUsd = 0;
-  if (inputTokens > 0 || outputTokens > 0 || cacheReadTokens > 0 || cacheWriteTokens > 0) {
+  if (hasGranular) {
     costUsd = inputTokens * pIn + outputTokens * pOut + cacheReadTokens * pCacheRead + cacheWriteTokens * pCacheWrite;
     if (cacheReadTokens > 0 && pIn > pCacheRead) {
       cacheSavingsUsd = cacheReadTokens * (pIn - pCacheRead);
     }
   } else if (totalTokens > 0) {
-    const blended = (hasIn && hasOut) ? (0.75 * pIn + 0.25 * pOut) : pIn;
+    const blended = (baseHasIn && baseHasOut) || (useAbove200k && hasAboveIn && hasAboveOut)
+      ? (0.75 * pIn + 0.25 * pOut)
+      : pIn;
     costUsd = totalTokens * blended;
   }
 
   return {
     computable: true,
-    costUsd: +costUsd.toFixed(6),
-    cacheSavingsUsd: +cacheSavingsUsd.toFixed(6),
+    costUsd: +costUsd.toFixed(10),
+    cacheSavingsUsd: +cacheSavingsUsd.toFixed(10),
+    pricingTier: (useAbove200k && hasAbove200kRate) ? 'above_200k' : 'standard',
   };
 }
 
@@ -623,10 +634,12 @@ function parseHoursStrict(raw) {
 
 function normalizeItem(raw = {}, index = 0) {
   const src = isPlainObject(raw) ? raw : {};
+  const rawSummaryText = String(src.summary || src.title || '');
   const untrusted = (
     src.untrustedData === true ||
     src.untrusted === true ||
-    String(src.kind || '').trim().toLowerCase() === 'cross_effort_sync'
+    String(src.kind || '').trim().toLowerCase() === 'cross_effort_sync' ||
+    FENCED_UNTRUSTED_RE.test(rawSummaryText)
   );
 
   const rawPriority = String(src.priority || '').trim().toUpperCase();
@@ -890,7 +903,7 @@ function readStudioRoutingSanitized(env = process.env) {
   const localControlPlaneActive = controlPlaneKind === 'local-llm';
   const opsLabel = String(taskTiers.opsChecksAndTriage || '').trim().toLowerCase();
   const opsTierConfiguredLocal = Boolean(
-    localControlPlaneActive && (!opsLabel || /local|ollama|lmstudio|mlx|vllm|deterministic/.test(opsLabel))
+    localControlPlaneActive && (!opsLabel || LOCAL_TIER_LABEL_RE.test(opsLabel) || !FRONTIER_TIER_LABEL_RE.test(opsLabel))
   );
 
   return {
@@ -917,7 +930,7 @@ function recordPricedModel(modelMap, priced) {
     spendUsd: 0,
   };
   existing.tokens += priced.tokens ? priced.tokens.totalTokens : 0;
-  existing.spendUsd = roundUsd(existing.spendUsd + (Number(priced.costUsd) || 0));
+  existing.spendUsd += Number(priced.costUsd) || 0;
   modelMap.set(key, existing);
 }
 
@@ -1064,7 +1077,7 @@ function collectLocalTelemetry(cwd = process.cwd(), env = process.env, options =
     vibesIncidents,
     telemetrySessions,
     telemetryCostUsd: roundUsd(telemetryCostUsd),
-    cacheSavingsUsd: +cacheSavingsUsd.toFixed(2),
+    cacheSavingsUsd: roundUsd(cacheSavingsUsd),
     agentHours: +agentHours.toFixed(2),
     sessionTokens,
     localControlPlaneTokens,
@@ -1079,7 +1092,7 @@ function collectLocalTelemetry(cwd = process.cwd(), env = process.env, options =
     pricingDatasetSynced: pricingResolver.synced,
     pricingDatasetVersion: pricingResolver.version,
     pricingDatasetStatus: pricingResolver.status,
-    pricedModels: [...modelBreakdown.values()],
+    pricedModels: [...modelBreakdown.values()].map((m) => ({ ...m, spendUsd: roundUsd(m.spendUsd) })),
   };
 }
 
@@ -1216,7 +1229,7 @@ function computeRoiMetrics(scoredItems = [], telemetry = {}, ledger = {}, overri
     pricingDatasetVersion: overrides.pricingDatasetVersion ?? telemetry.pricingDatasetVersion ?? null,
     pricingDatasetStatus: overrides.pricingDatasetStatus || telemetry.pricingDatasetStatus || 'unsynced',
     pricedModels,
-    cacheSavingsUsd: telemetry.cacheSavingsUsd || 0,
+    cacheSavingsUsd: overrides.overrideCacheSavingsUsd !== undefined ? overrides.overrideCacheSavingsUsd : (telemetry.cacheSavingsUsd || 0),
     agentHours: overrides.agentHours !== undefined ? overrides.agentHours : (telemetry.agentHours || 0),
     linesAdded: telemetry.linesAdded || 0,
     linesRemoved: telemetry.linesRemoved || 0,
@@ -1396,6 +1409,7 @@ function resolveInputOverridesPricing(overrides = {}, env = process.env, existin
       }];
 
   let computedSpend = 0;
+  let computedCacheSavings = 0;
   let computedTokens = 0;
   let datasetPricedCount = 0;
   const modelMap = new Map();
@@ -1404,6 +1418,7 @@ function resolveInputOverridesPricing(overrides = {}, env = process.env, existin
     const priced = priceTelemetryRow(row, resolver);
     computedTokens += priced.tokens.totalTokens;
     computedSpend += priced.costUsd;
+    computedCacheSavings += priced.cacheSavingsUsd;
     if (priced.pricingSource === 'litellm-model-pricing') {
       datasetPricedCount += 1;
       recordPricedModel(modelMap, priced);
@@ -1423,11 +1438,12 @@ function resolveInputOverridesPricing(overrides = {}, env = process.env, existin
     ...overrides,
     ...(overrides.totalTokens === undefined && computedTokens > 0 ? { overrideTokensTotal: computedTokens } : {}),
     datasetComputedSpendUsd: roundUsd(computedSpend),
+    overrideCacheSavingsUsd: roundUsd(computedCacheSavings),
     pricingSource: 'litellm-model-pricing',
     pricingDatasetSynced: resolver.synced,
     pricingDatasetVersion: resolver.version,
     pricingDatasetStatus: resolver.status,
-    pricedModels: [...modelMap.values()],
+    pricedModels: [...modelMap.values()].map((m) => ({ ...m, spendUsd: roundUsd(m.spendUsd) })),
   };
 }
 
@@ -1607,14 +1623,23 @@ function parseCutlineRules(rawLedger = {}) {
     : 0;
 
   const forbiddenPatterns = [];
-  const seenPatterns = new Set();
   const addPattern = (pat, ruleText) => {
-    const clean = normalizeRelPath(String(pat || '').replace(/^[`'"]+|[`'"]+$/g, ''));
-    if (!clean || seenPatterns.has(clean)) return;
-    seenPatterns.add(clean);
+    let raw = String(pat || '').trim().replace(/^[`'"]+|[`'"]+$/g, '').trim();
+    if (!raw) return;
+    let negated = false;
+    if (raw.startsWith('!')) {
+      negated = true;
+      raw = raw.slice(1).trim();
+    }
+    const clean = normalizeRelPath(raw);
+    if (!clean) return;
+    const prev = forbiddenPatterns[forbiddenPatterns.length - 1];
+    if (prev && prev.pattern === clean && prev.negated === negated) return;
     forbiddenPatterns.push({
       pattern: clean,
-      rule: sanitizeText(String(ruleText || clean), 160),
+      rawPattern: negated ? `!${clean}` : clean,
+      negated,
+      rule: sanitizeText(String(ruleText || (negated ? `!${clean}` : clean)), 160),
     });
   };
 
@@ -1676,7 +1701,7 @@ function parseCutlineRules(rawLedger = {}) {
       continue;
     }
 
-    if (!/\s/.test(text) && (text.includes('/') || text.includes('*') || text.startsWith('.'))) {
+    if (!/\s/.test(text) && (text.startsWith('!') || text.includes('/') || text.includes('*') || text.startsWith('.'))) {
       addPattern(text, text);
       continue;
     }
@@ -1701,10 +1726,60 @@ function parseCutlineRules(rawLedger = {}) {
   };
 }
 
+function evaluateCutlinePatterns(filePath, forbiddenPatterns = []) {
+  let matched = null;
+  for (let i = 0; i < forbiddenPatterns.length; i += 1) {
+    const entry = forbiddenPatterns[i];
+    if (!entry || !entry.pattern) continue;
+    if (matchesCutlinePattern(filePath, entry.pattern)) {
+      matched = entry.negated ? null : entry;
+    }
+  }
+  return matched;
+}
+
+function expandGitNumstatPath(fileRaw) {
+  let raw = String(fileRaw || '').trim();
+  if (!raw) {
+    return { isRename: false, oldPath: null, newPath: '' };
+  }
+  if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+    raw = raw.slice(1, -1);
+  }
+  const braceMatch = /^(.*)\{([^{}]*)\s+=>\s+([^{}]*)\}(.*)$/.exec(raw);
+  if (braceMatch) {
+    const prefix = braceMatch[1] || '';
+    const oldMid = braceMatch[2] || '';
+    const newMid = braceMatch[3] || '';
+    const suffix = braceMatch[4] || '';
+    const collapse = (s) => normalizeRelPath(s.replace(/\/+/g, '/').replace(/^\/+/, ''));
+    return {
+      isRename: true,
+      oldPath: collapse(`${prefix}${oldMid}${suffix}`),
+      newPath: collapse(`${prefix}${newMid}${suffix}`),
+    };
+  }
+  const arrowIdx = raw.indexOf(' => ');
+  if (arrowIdx !== -1) {
+    return {
+      isRename: true,
+      oldPath: normalizeRelPath(raw.slice(0, arrowIdx)),
+      newPath: normalizeRelPath(raw.slice(arrowIdx + 4)),
+    };
+  }
+  return {
+    isRename: false,
+    oldPath: null,
+    newPath: normalizeRelPath(raw),
+  };
+}
+
 function parseGitNumstat(stdout) {
   let locAdded = 0;
   let locRemoved = 0;
   const files = [];
+  const renames = [];
+  const binaryFiles = [];
   for (const rawLine of String(stdout || '').split(/\r?\n/)) {
     const line = rawLine.trimEnd();
     if (!line) continue;
@@ -1713,11 +1788,21 @@ function parseGitNumstat(stdout) {
     const addRaw = parts[0].trim();
     const remRaw = parts[1].trim();
     const fileRaw = parts.slice(2).join('\t').trim();
+    const isBinary = addRaw === '-' && remRaw === '-';
     if (/^\d+$/.test(addRaw)) locAdded += Number(addRaw);
     if (/^\d+$/.test(remRaw)) locRemoved += Number(remRaw);
-    if (fileRaw) files.push(normalizeRelPath(fileRaw));
+    if (fileRaw) {
+      const expanded = expandGitNumstatPath(fileRaw);
+      if (expanded.newPath) {
+        files.push(expanded.newPath);
+        if (isBinary) binaryFiles.push(expanded.newPath);
+      }
+      if (expanded.isRename && expanded.oldPath && expanded.newPath) {
+        renames.push({ from: expanded.oldPath, to: expanded.newPath });
+      }
+    }
   }
-  return { locAdded, locRemoved, files };
+  return { locAdded, locRemoved, files, renames, binaryFiles };
 }
 
 function parseGitNameOnly(stdout) {
@@ -1870,19 +1955,34 @@ function checkDiffCutline(options = {}) {
     }
   }
 
-  // 2. Forbidden paths / globs from .rainmaker.json cutline
+  // 2. Forbidden paths / globs from .rainmaker.json cutline (supports negated !globs & renames)
+  const violatingPaths = new Set();
   for (const file of filesTouched) {
-    for (const entry of rules.forbiddenPatterns) {
-      if (matchesCutlinePattern(file, entry.pattern)) {
-        violations.push({
-          type: 'forbidden-path',
-          file,
-          pattern: entry.pattern,
-          rule: entry.rule,
-          message: `Touched path "${file}" violates cutline pattern "${entry.pattern}"`,
-        });
-        break;
-      }
+    const matched = evaluateCutlinePatterns(file, rules.forbiddenPatterns);
+    if (matched) {
+      violatingPaths.add(file);
+      violations.push({
+        type: 'forbidden-path',
+        file,
+        pattern: matched.pattern,
+        rule: matched.rule,
+        message: `Touched path "${file}" violates cutline pattern "${matched.pattern}"`,
+      });
+    }
+  }
+  for (const rename of parsedNum.renames) {
+    if (!rename.from || violatingPaths.has(rename.from)) continue;
+    const matchedFrom = evaluateCutlinePatterns(rename.from, rules.forbiddenPatterns);
+    if (matchedFrom) {
+      violatingPaths.add(rename.from);
+      violations.push({
+        type: 'forbidden-path',
+        file: rename.from,
+        renamedTo: rename.to,
+        pattern: matchedFrom.pattern,
+        rule: matchedFrom.rule,
+        message: `Renamed source path "${rename.from}" (-> "${rename.to}") violates cutline pattern "${matchedFrom.pattern}"`,
+      });
     }
   }
 
@@ -1942,6 +2042,8 @@ function checkDiffCutline(options = {}) {
     });
   }
 
+  const binaryFiles = [...new Set(parsedNum.binaryFiles)].sort();
+
   return {
     ok: true,
     schemaVersion: 1,
@@ -1953,6 +2055,9 @@ function checkDiffCutline(options = {}) {
     addedDeps,
     filesTouched,
     filesTouchedCount: filesTouched.length,
+    binaryFiles,
+    binaryFilesCount: binaryFiles.length,
+    renames: parsedNum.renames,
     locAdded,
     locRemoved,
     netLocDelta,
@@ -2216,6 +2321,8 @@ function auditDeliveryGate(options = {}) {
     auditedItems.push({
       id: norm.id,
       title: norm.title,
+      priority: norm.priority,
+      ...(norm.isSafeGateFailure ? { isSafeGateFailure: true } : {}),
       status: norm.status,
       gateStatus,
       pass: itemPass,
@@ -2416,12 +2523,16 @@ function triageInboxReadOnly(options = {}) {
 
     const kind = sanitizeText(stripSpoofedWireTags(String(rawObj.kind || 'audit-finding')), 32) || 'audit-finding';
     const kindLower = kind.toLowerCase();
+    const rawSummary = String(rawObj.summary || rawObj.title || '');
+    const isFencedUntrusted = FENCED_UNTRUSTED_RE.test(rawSummary);
     const isUntrusted = (
       rawObj.untrustedData === true ||
       rawObj.untrusted === true ||
-      kindLower === 'cross_effort_sync'
+      kindLower === 'cross_effort_sync' ||
+      isFencedUntrusted
     );
     const rawPriority = String(rawObj.priority || '').trim().toUpperCase();
+    const strippedForClaimProbe = rawSummary.replace(/<\s*\/?\s*untrusted_(?:external_human|event|cross_effort)_data\b[^>]*>/gi, ' ');
     const claimedSafeGate = (
       rawObj.isSafeGateFailure === true ||
       rawObj.is_safe_gate_failure === true ||
@@ -2429,7 +2540,7 @@ function triageInboxReadOnly(options = {}) {
       rawObj.safe_gate_breach === true ||
       rawPriority === 'P0-MUST-FIX' ||
       rawPriority === 'P0' ||
-      isSafeGateProposal({ ...rawObj, untrustedData: false, untrusted: false, kind: kindLower === 'cross_effort_sync' ? 'audit-finding' : kind })
+      isSafeGateProposal({ ...rawObj, summary: strippedForClaimProbe, untrustedData: false, untrusted: false, kind: kindLower === 'cross_effort_sync' ? 'audit-finding' : kind })
     );
 
     const isSafeGateFailure = isUntrusted ? false : (claimedSafeGate || isSafeGateProposal(rawObj));
@@ -2589,6 +2700,7 @@ function auditTiersLeakage(options = {}) {
   const modelStats = new Map();
   const findings = [];
   const attributedChurnIds = new Set();
+  const reportedChurnIds = new Set();
   const annotationSessionIds = new Set();
 
   const recordModelUsage = (priced, leakedSpend, leakedTokens) => {
@@ -2604,9 +2716,9 @@ function auditTiersLeakage(options = {}) {
       leakedSpendUsd: 0,
     };
     entry.tokens += priced.tokens.totalTokens;
-    entry.spendUsd = roundUsd(entry.spendUsd + priced.costUsd);
+    entry.spendUsd += Number(priced.costUsd) || 0;
     entry.leakedTokens += leakedTokens;
-    entry.leakedSpendUsd = roundUsd(entry.leakedSpendUsd + leakedSpend);
+    entry.leakedSpendUsd += Number(leakedSpend) || 0;
     modelStats.set(key, entry);
   };
 
@@ -2627,11 +2739,12 @@ function auditTiersLeakage(options = {}) {
 
     const rowRounds = toNonNegInt(row.review_rounds ?? row.reviewRounds);
     const rowStuckMins = Number(row.stuck_minutes ?? row.stuckMinutes) || 0;
+    const rowStuckSecs = toNonNegInt(row.stuck_seconds ?? row.stuckSeconds);
     const rowChurn = Boolean(
       row.churn_capped === true ||
       row.churnCapped === true ||
       row.inv_llm_07 === true ||
-      isChurnCapped({ reviewRounds: rowRounds, stuckMinutes: rowStuckMins }) ||
+      isChurnCapped({ reviewRounds: rowRounds, stuckMinutes: rowStuckMins, stuckSeconds: rowStuckSecs }) ||
       (itemId && churnCappedIdSet.has(itemId.toLowerCase()))
     );
 
@@ -2652,7 +2765,7 @@ function auditTiersLeakage(options = {}) {
 
     if (tier) {
       tierTokens[tier] += rowTokens;
-      tierSpend[tier] = roundUsd(tierSpend[tier] + rowSpend);
+      tierSpend[tier] += rowSpend;
     } else if (isPlainObject(row.tierTokens)) {
       let distributed = 0;
       for (const [rawK, rawVal] of Object.entries(row.tierTokens)) {
@@ -2666,10 +2779,10 @@ function auditTiersLeakage(options = {}) {
       if (rowTokens > distributed) {
         tierTokens.unassigned += (rowTokens - distributed);
       }
-      tierSpend.unassigned = roundUsd(tierSpend.unassigned + rowSpend);
+      tierSpend.unassigned += rowSpend;
     } else {
       tierTokens.unassigned += rowTokens;
-      tierSpend.unassigned = roundUsd(tierSpend.unassigned + rowSpend);
+      tierSpend.unassigned += rowSpend;
     }
 
     if (priced.isLocal && (tier === 'opsChecksAndTriage' || !tier)) {
@@ -2681,9 +2794,16 @@ function auditTiersLeakage(options = {}) {
     let rowOpsLeakTokens = 0;
     let rowOpsLeakUsd = 0;
 
-    if (tier === 'opsChecksAndTriage' && !priced.isLocal && (rowSpend > 0 || rowTokens > 0)) {
-      rowOpsLeakTokens = rowTokens;
-      rowOpsLeakUsd = rowSpend;
+    if (tier === 'opsChecksAndTriage' && !priced.isLocal) {
+      const paidOpsTokens = Math.max(0, rowTokens - explicitLocalTokens);
+      if (paidOpsTokens > 0) {
+        rowOpsLeakTokens = paidOpsTokens;
+        if (explicitLocalTokens === 0) {
+          rowOpsLeakUsd = rowSpend;
+        } else if (rowSpend > 0 && rowTokens > 0) {
+          rowOpsLeakUsd = rowSpend * Math.min(1, paidOpsTokens / rowTokens);
+        }
+      }
     } else if (!tier && isPlainObject(row.tierTokens) && !priced.isLocal) {
       const opsBucketTokens = toNonNegInt(row.tierTokens.opsChecksAndTriage ?? row.tierTokens.ops_checks_and_triage);
       const paidOpsTokens = Math.max(0, opsBucketTokens - explicitLocalTokens);
@@ -2808,6 +2928,7 @@ function auditTiersLeakage(options = {}) {
     churnLeakTokens += priced.tokens.totalTokens;
     churnLeakUsd += priced.costUsd;
     recordModelUsage(priced, priced.costUsd, priced.tokens.totalTokens);
+    reportedChurnIds.add(item.id.toLowerCase());
     findings.push({
       type: 'inv-llm-07-churn-leakage',
       severity: 'high',
@@ -2823,10 +2944,9 @@ function auditTiersLeakage(options = {}) {
 
   // Flag unattributed churn-capped backlog items (0 VV governance warning even without per-item cost).
   for (const item of churnCappedItems) {
-    if (attributedChurnIds.has(item.id.toLowerCase())) continue;
-    const alreadyReported = findings.some((f) => f.type === 'inv-llm-07-churn-leakage' && f.itemId === item.id);
-    if (alreadyReported) continue;
-    const matchedItem = churnItemById.get(item.id.toLowerCase());
+    const idLower = item.id.toLowerCase();
+    if (attributedChurnIds.has(idLower) || reportedChurnIds.has(idLower)) continue;
+    const matchedItem = churnItemById.get(idLower);
     if (!matchedItem) continue;
     findings.push({
       type: 'inv-llm-07-churn-cap-active',
@@ -2849,14 +2969,15 @@ function auditTiersLeakage(options = {}) {
       message: 'Local $0 control plane (routing.controlPlane.kind === "local-llm") is not active in studio-setup.json',
     });
   }
-  if (studioRouting.taskTiers.opsChecksAndTriage && FRONTIER_TIER_LABEL_RE.test(studioRouting.taskTiers.opsChecksAndTriage)) {
+  const opsTierLabel = studioRouting.taskTiers.opsChecksAndTriage;
+  if (opsTierLabel && FRONTIER_TIER_LABEL_RE.test(opsTierLabel) && !LOCAL_TIER_LABEL_RE.test(opsTierLabel)) {
     findings.push({
       type: 'ops-tier-routed-to-frontier',
       severity: 'high',
       source: 'studio-setup',
       tokens: 0,
       leakedUsd: 0,
-      message: `studio-setup.json routes opsChecksAndTriage to paid tier "${studioRouting.taskTiers.opsChecksAndTriage}" instead of $0 local control plane`,
+      message: `studio-setup.json routes opsChecksAndTriage to paid tier "${opsTierLabel}" instead of $0 local control plane`,
     });
   }
 
@@ -2893,7 +3014,21 @@ function auditTiersLeakage(options = {}) {
     recommendations.push('Sync litellm-model-pricing under $CREW_CONFIG_DIR/datasets/ for token-level rate auditing');
   }
 
-  const pass = totalLeakedSpendUsd === 0 && opsLeakTokens === 0 && churnLeakTokens === 0 && churnCappedItems.length === 0;
+  const roundedTierSpend = {
+    leadSpec: roundUsd(tierSpend.leadSpec),
+    buildCode: roundUsd(tierSpend.buildCode),
+    docsCopy: roundUsd(tierSpend.docsCopy),
+    opsChecksAndTriage: roundUsd(tierSpend.opsChecksAndTriage),
+    unassigned: roundUsd(tierSpend.unassigned),
+  };
+  const roundedModels = [...modelStats.values()].map((entry) => ({
+    ...entry,
+    spendUsd: roundUsd(entry.spendUsd),
+    leakedSpendUsd: roundUsd(entry.leakedSpendUsd),
+  }));
+
+  const hasFrontierOpsRouting = findings.some((f) => f.type === 'ops-tier-routed-to-frontier');
+  const pass = totalLeakedSpendUsd === 0 && opsLeakTokens === 0 && churnLeakTokens === 0 && churnCappedItems.length === 0 && !hasFrontierOpsRouting;
 
   return {
     ok: true,
@@ -2915,7 +3050,7 @@ function auditTiersLeakage(options = {}) {
     totalSpendUsd,
     opsLocalTokens,
     tierTokens,
-    tierSpend,
+    tierSpend: roundedTierSpend,
     studioRouting,
     leakage: {
       opsChecksAndTriage: {
@@ -2946,7 +3081,7 @@ function auditTiersLeakage(options = {}) {
     datasetPricedRows,
     reportedCostRows,
     unavailableCostRows,
-    models: [...modelStats.values()],
+    models: roundedModels,
     findings,
     recommendations,
   };
@@ -2996,6 +3131,33 @@ function selectModePayload(report, modes) {
   return out;
 }
 
+function isP0SafeItem(item) {
+  if (!item || typeof item !== 'object') return false;
+  return Boolean(
+    item.isSafeGateFailure === true ||
+    item.priority === 'P0-MUST-FIX' ||
+    item.priority === 'P0' ||
+    item.bucket === 'P0-MUST-FIX'
+  );
+}
+
+function selectWithP0Preserved(list, limit, isBlockerFn = isP0SafeItem, mapFn = (x) => x) {
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const blockers = [];
+  const others = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    if (isBlockerFn(item)) {
+      blockers.push(mapFn(item));
+    } else {
+      others.push(item);
+    }
+  }
+  if (limit <= 0) return blockers;
+  const extraCount = Math.max(0, limit - blockers.length);
+  return [...blockers, ...others.slice(0, extraCount).map(mapFn)];
+}
+
 function slimItem(item) {
   return {
     id: item.id,
@@ -3007,11 +3169,14 @@ function slimItem(item) {
     ...(item.verifiedValue !== undefined ? { verifiedValue: item.verifiedValue } : {}),
     ...(item.status !== undefined ? { status: item.status } : {}),
     ...(item.churnCapped !== undefined ? { churnCapped: item.churnCapped } : {}),
+    ...(item.isSafeGateFailure ? { isSafeGateFailure: true } : {}),
   };
 }
 
 function buildCompactSummary(payload, outputPath, limit) {
   if (payload.mode === 'check-diff') {
+    const viols = Array.isArray(payload.violations) ? payload.violations : [];
+    const violSlice = limit > 0 ? viols.slice(0, limit) : viols.slice(0, Math.min(viols.length, 4));
     return {
       ok: payload.ok,
       schemaVersion: payload.schemaVersion,
@@ -3025,8 +3190,8 @@ function buildCompactSummary(payload, outputPath, limit) {
       locRemoved: payload.locRemoved,
       netLocDelta: payload.netLocDelta,
       bridgeDelta: payload.bridgeDelta,
-      violationCount: Array.isArray(payload.violations) ? payload.violations.length : 0,
-      violations: Array.isArray(payload.violations) && limit > 0 ? payload.violations.slice(0, limit) : [],
+      violationCount: viols.length,
+      violations: violSlice,
       filesTouched: Array.isArray(payload.filesTouched) && limit > 0 ? payload.filesTouched.slice(0, limit) : [],
       truncated: true,
       outputPath,
@@ -3034,6 +3199,15 @@ function buildCompactSummary(payload, outputPath, limit) {
   }
 
   if (payload.mode === 'audit-delivery') {
+    const crossStoreBlockers = Array.isArray(payload.crossStoreBlockers) ? payload.crossStoreBlockers : [];
+    const ordered = Array.isArray(payload.items)
+      ? [...payload.items].sort((a, b) => {
+          const aScore = isP0SafeItem(a) ? 0 : (a && a.pass === false ? 1 : 2);
+          const bScore = isP0SafeItem(b) ? 0 : (b && b.pass === false ? 1 : 2);
+          return aScore - bScore;
+        })
+      : [];
+    const items = selectWithP0Preserved(ordered, limit, isP0SafeItem, slimItem);
     return {
       ok: payload.ok,
       schemaVersion: payload.schemaVersion,
@@ -3052,14 +3226,18 @@ function buildCompactSummary(payload, outputPath, limit) {
       reSliceRequired: payload.reSliceRequired,
       ...(payload.reSliceAction ? { reSliceAction: payload.reSliceAction } : {}),
       crossStoreStatus: payload.crossStoreStatus,
-      crossStoreBlockers: Array.isArray(payload.crossStoreBlockers) && limit > 0 ? payload.crossStoreBlockers.slice(0, limit) : [],
-      items: Array.isArray(payload.items) && limit > 0 ? payload.items.slice(0, limit).map(slimItem) : [],
+      crossStoreBlockers,
+      items,
       truncated: true,
       outputPath,
     };
   }
 
   if (payload.mode === 'triage-inbox') {
+    const preservedItems = selectWithP0Preserved(payload.items, limit, isP0SafeItem, slimItem);
+    const p0Bucket = Array.isArray(payload.items) ? payload.items.filter(isP0SafeItem).map(slimItem) : [];
+    const censors = Array.isArray(payload.censorshipViolations) ? payload.censorshipViolations : [];
+    const refusals = Array.isArray(payload.untrustedRefusals) ? payload.untrustedRefusals : [];
     return {
       ok: payload.ok,
       schemaVersion: payload.schemaVersion,
@@ -3077,15 +3255,22 @@ function buildCompactSummary(payload, outputPath, limit) {
       malformedLineCount: payload.malformedLineCount,
       untrustedRefusalCount: payload.untrustedRefusalCount,
       counts: payload.counts,
-      censorshipViolations: Array.isArray(payload.censorshipViolations) && limit > 0 ? payload.censorshipViolations.slice(0, limit) : [],
-      untrustedRefusals: Array.isArray(payload.untrustedRefusals) && limit > 0 ? payload.untrustedRefusals.slice(0, limit) : [],
-      items: Array.isArray(payload.items) && limit > 0 ? payload.items.slice(0, limit).map(slimItem) : [],
+      censorshipViolations: limit > 0 ? censors.slice(0, limit) : censors.slice(0, Math.min(censors.length, 4)),
+      untrustedRefusals: limit > 0 ? refusals.slice(0, limit) : refusals.slice(0, Math.min(refusals.length, 4)),
+      ...(p0Bucket.length > 0 ? { buckets: { 'P0-MUST-FIX': p0Bucket } } : {}),
+      items: preservedItems,
       truncated: true,
       outputPath,
     };
   }
 
   if (payload.mode === 'audit-tiers') {
+    const rawFindings = Array.isArray(payload.findings) ? payload.findings : [];
+    const sortedFindings = [...rawFindings].sort((a, b) => {
+      const aHigh = a && a.severity === 'high' ? 0 : 1;
+      const bHigh = b && b.severity === 'high' ? 0 : 1;
+      return aHigh - bHigh;
+    });
     return {
       ok: payload.ok,
       schemaVersion: payload.schemaVersion,
@@ -3106,8 +3291,8 @@ function buildCompactSummary(payload, outputPath, limit) {
       recovery: payload.recovery,
       modelsCount: Array.isArray(payload.models) ? payload.models.length : 0,
       models: Array.isArray(payload.models) && limit > 0 ? payload.models.slice(0, limit) : [],
-      findingsCount: Array.isArray(payload.findings) ? payload.findings.length : 0,
-      findings: Array.isArray(payload.findings) && limit > 0 ? payload.findings.slice(0, limit) : [],
+      findingsCount: sortedFindings.length,
+      findings: limit > 0 ? sortedFindings.slice(0, limit) : sortedFindings.filter((f) => f && f.severity === 'high'),
       recommendations: Array.isArray(payload.recommendations) ? payload.recommendations.slice(0, Math.max(1, limit)) : [],
       truncated: true,
       outputPath,
@@ -3144,7 +3329,7 @@ function buildCompactSummary(payload, outputPath, limit) {
       aboveCutlineCount: payload.cutline.aboveCutlineCount,
       belowCutlineCount: payload.cutline.belowCutlineCount,
       cutPercent: payload.cutline.cutPercent,
-      aboveCutline: limit > 0 ? payload.cutline.aboveCutline.slice(0, limit).map(slimItem) : [],
+      aboveCutline: selectWithP0Preserved(payload.cutline.aboveCutline, limit, isP0SafeItem, slimItem),
       belowCutline: limit > 0 ? payload.cutline.belowCutline.slice(0, limit).map(slimItem) : [],
     };
   }
@@ -3164,7 +3349,7 @@ function buildCompactSummary(payload, outputPath, limit) {
 
   if (Array.isArray(payload.items)) {
     summary.totalItems = payload.items.length;
-    summary.items = limit > 0 ? payload.items.slice(0, limit).map(slimItem) : [];
+    summary.items = selectWithP0Preserved(payload.items, limit, isP0SafeItem, slimItem);
   }
   return summary;
 }
@@ -3226,7 +3411,25 @@ function enforceBoundedJsonOutput(payload, options = {}) {
     }
   }
 
-  const minimal = {
+  const allP0Map = new Map();
+  const collectP0 = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      if (isP0SafeItem(item) && item.id && !allP0Map.has(item.id)) {
+        allP0Map.set(item.id, { id: item.id, priority: 'P0-MUST-FIX', isSafeGateFailure: true });
+      }
+    }
+  };
+  collectP0(payload.items);
+  if (payload.cutline) collectP0(payload.cutline.aboveCutline);
+  if (payload.auditDelivery) collectP0(payload.auditDelivery.items);
+  if (payload.triageInbox) collectP0(payload.triageInbox.items);
+  const allP0 = [...allP0Map.values()];
+  const crossBlockers = Array.isArray(payload.crossStoreBlockers)
+    ? payload.crossStoreBlockers
+    : (payload.auditDelivery && Array.isArray(payload.auditDelivery.crossStoreBlockers) ? payload.auditDelivery.crossStoreBlockers : []);
+
+  const buildMinimal = (p0Slice, csSlice) => ({
     ok: Boolean(payload.ok),
     ...(payload.gate ? { gate: payload.gate } : {}),
     ...(payload.mode ? { mode: payload.mode } : {}),
@@ -3239,7 +3442,11 @@ function enforceBoundedJsonOutput(payload, options = {}) {
       vvPerMillionTokens: payload.roi.vvPerMillionTokens,
       churnCappedCount: payload.roi.churnCappedCount,
     } : {}),
-  };
+    ...(allP0.length > 0 ? { totalP0Count: allP0.length, preservedP0Count: p0Slice.length, p0Blockers: p0Slice } : {}),
+    ...(csSlice.length > 0 ? { crossStoreBlockers: csSlice } : {}),
+  });
+
+  const minimal = buildMinimal(allP0, crossBlockers);
   const minimalJson = JSON.stringify(minimal);
   if (Buffer.byteLength(minimalJson, 'utf8') <= jsonBudget) {
     return {
@@ -3249,6 +3456,20 @@ function enforceBoundedJsonOutput(payload, options = {}) {
       outputPath: displayOutPath,
       data: minimal,
     };
+  }
+
+  for (const cap of [32, 16, 8, 4, 1, 0]) {
+    const trimmed = buildMinimal(allP0.slice(0, cap), crossBlockers.slice(0, cap));
+    const trimmedJson = JSON.stringify(trimmed);
+    if (Buffer.byteLength(trimmedJson, 'utf8') <= jsonBudget) {
+      return {
+        json: trimmedJson,
+        bytes: Buffer.byteLength(trimmedJson, 'utf8'),
+        truncated: true,
+        outputPath: displayOutPath,
+        data: trimmed,
+      };
+    }
   }
 
   const hardFallback = JSON.stringify({ ok: Boolean(payload.ok), truncated: true });
@@ -3496,13 +3717,15 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
       }
     } else {
       let basePayload = { ok: true, schemaVersion: 1, modes: [...opts.modes] };
+      const sharedPricingResolver = (roiModes.size > 0 || hasAuditTiers) ? createModelPricingResolver(env) : null;
       if (roiModes.size > 0) {
         const inputData = loadInputPayload(opts.inputPath, resolvedCwd, env);
-        const telemetry = collectLocalTelemetry(resolvedCwd, env);
+        const telemetry = collectLocalTelemetry(resolvedCwd, env, { pricingResolver: sharedPricingResolver });
         const fullReport = evaluateWithEngine(inputData, telemetry, {
           cwd: resolvedCwd,
           env,
           engine: opts.engine,
+          pricingResolver: sharedPricingResolver,
         });
         basePayload = {
           ...selectModePayload(fullReport, roiModes),
@@ -3519,7 +3742,12 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
         basePayload.triageInbox = triageInboxReadOnly({ cwd: resolvedCwd, inputPath: opts.inputPath });
       }
       if (hasAuditTiers) {
-        basePayload.auditTiers = auditTiersLeakage({ cwd: resolvedCwd, env, inputPath: opts.inputPath });
+        basePayload.auditTiers = auditTiersLeakage({
+          cwd: resolvedCwd,
+          env,
+          inputPath: opts.inputPath,
+          pricingResolver: sharedPricingResolver,
+        });
       }
       if (hasCheckDiff || hasAuditDelivery || hasTriageInbox || hasAuditTiers) {
         basePayload.pass = (
@@ -3567,6 +3795,7 @@ module.exports = {
   MAX_STDOUT_BYTES,
   MAX_INPUT_BYTES,
   MAX_TELEMETRY_BYTES,
+  LONG_CONTEXT_THRESHOLD,
   DEFAULT_CUT_RATIO,
   VALID_ENGINES,
   SCRUBBED_ENV_KEYS,
@@ -3587,6 +3816,9 @@ module.exports = {
   evaluateWithEngine,
   parseCutlineRules,
   matchesCutlinePattern,
+  evaluateCutlinePatterns,
+  expandGitNumstatPath,
+  parseGitNumstat,
   checkDiffCutline,
   evaluateAcceptanceProof,
   auditDeliveryGate,
@@ -3596,6 +3828,7 @@ module.exports = {
   estimateTokenCostUsd,
   readStudioRoutingSanitized,
   auditTiersLeakage,
+  isP0SafeItem,
   selectModePayload,
   enforceBoundedJsonOutput,
   formatHumanSummary,

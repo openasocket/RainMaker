@@ -35,6 +35,7 @@ const SPOOFED_WIRE_TAG = /\[[A-Z]+-[A-Z]+(?:-[A-Z]+)*(?:[\s=][^\]]*)?\]/g;
 
 const SAFE_GATE_KINDS = new Set(['redteam-breach', 'security-gate', 'safe-gate', 'trust-breach']);
 const SAFE_GATE_KEYWORDS = /\b(?:auth[- ]?bypass|sql[- ]?injection|command[- ]?injection|path[- ]?traversal|secret[- ]?leak|data[- ]?loss|ssrf|rce|xss|trust[- ]?boundary[- ]?breach|privilege[- ]?escalation|symlink[- ]?escape)\b/i;
+const FENCED_UNTRUSTED_RE = /<untrusted_(?:external_human|event|cross_effort)_data\b/i;
 
 const BASE64_SECRET_RE = /(?:-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----|\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b|\bxox[abprs]-[A-Za-z0-9-]{10,}|\b(?:sk|rk)_live_[A-Za-z0-9]{20,}|\bAIza[0-9A-Za-z_-]{35}\b|\bsk-ant-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{20,}\b|\bnpm_[A-Za-z0-9]{20,}\b)/;
 const BASE64_SENSITIVE_PATH_OR_URI_RE = /(?:(?:https?|wss?|ssh|ftp|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis(?:s)?):\/\/[^\s"'`<>]+|\/(?:Users|home|private|var\/folders)\/[^\s"'`<>]+|[A-Za-z]:\\[^\s"'`<>]+)/i;
@@ -233,13 +234,18 @@ function computeValueScore({
 }
 
 function isSafeGateProposal(proposal = {}) {
-  if (proposal.untrustedData === true || proposal.untrusted === true || String(proposal.kind || '').trim().toLowerCase() === 'cross_effort_sync') {
+  const summary = String(proposal.summary || proposal.title || '');
+  if (
+    proposal.untrustedData === true ||
+    proposal.untrusted === true ||
+    String(proposal.kind || '').trim().toLowerCase() === 'cross_effort_sync' ||
+    FENCED_UNTRUSTED_RE.test(summary)
+  ) {
     return false;
   }
   if (proposal.isSafeGateFailure === true) return true;
   const kind = String(proposal.kind || '').trim().toLowerCase();
   if (SAFE_GATE_KINDS.has(kind)) return true;
-  const summary = String(proposal.summary || proposal.title || '');
   return SAFE_GATE_KEYWORDS.test(summary);
 }
 
@@ -1332,6 +1338,7 @@ module.exports = {
   STUCK_TIMEOUT_MINUTES,
   CREW_PEER_FILES,
   SENSITIVE_TEXT,
+  FENCED_UNTRUSTED_RE,
   decodeEscapesForScan,
   findBase64Secret,
   findSensitiveIssue,

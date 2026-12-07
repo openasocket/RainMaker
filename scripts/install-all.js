@@ -899,6 +899,16 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
       throw new Error('Invalid Claude installed_plugins.json: "plugins" must be a plain object');
     }
   }
+  const mpDir = path.join(pluginsRoot, 'marketplaces', 'rainmaker');
+  const cacheParent = path.join(pluginsRoot, 'cache', 'rainmaker', 'rainmaker');
+  const targetCacheDir = path.join(cacheParent, version);
+  if (assertNotSymlinkIfExists(mpDir, 'Claude marketplace dir')) {
+    assertNoSymlinksInTree(mpDir, 'Claude marketplace dir');
+  }
+  if (assertNotSymlinkIfExists(targetCacheDir, 'Claude cache dir')) {
+    assertNoSymlinksInTree(targetCacheDir, 'Claude cache dir');
+  }
+
   fs.mkdirSync(claudeRoot, { recursive: true });
   fs.mkdirSync(pluginsRoot, { recursive: true });
 
@@ -914,11 +924,8 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
   }
 
   const nowIso = new Date().toISOString();
-  const mpDir = path.join(pluginsRoot, 'marketplaces', 'rainmaker');
   copyTreeFiltered(ROOT, mpDir);
 
-  const cacheParent = path.join(pluginsRoot, 'cache', 'rainmaker', 'rainmaker');
-  const targetCacheDir = path.join(cacheParent, version);
   copyTreeFiltered(ROOT, targetCacheDir);
   const prunedClaude = pruneSupersededCacheDirs(cacheParent, version);
 
