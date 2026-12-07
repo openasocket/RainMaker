@@ -211,6 +211,14 @@ function applyAntigravityPluginMode(pluginDir, mode = 'skills') {
   };
 }
 
+function stripTrailingNewlines(str) {
+  let end = str.length;
+  while (end > 0 && (str.charCodeAt(end - 1) === 10 || str.charCodeAt(end - 1) === 13)) {
+    end -= 1;
+  }
+  return end === str.length ? str : str.slice(0, end);
+}
+
 function removeFencedRuleBlock(text) {
   let current = text;
   while (true) {
@@ -219,7 +227,7 @@ function removeFencedRuleBlock(text) {
     const endIdx = current.indexOf(RULE_END, startIdx + RULE_START.length);
     if (endIdx === -1) break;
 
-    const before = current.slice(0, startIdx).replace(/(?:\r?\n)+$/, '');
+    const before = stripTrailingNewlines(current.slice(0, startIdx));
     const after = current.slice(endIdx + RULE_END.length).replace(/^(?:\r?\n)+/, '');
     if (before && after) {
       current = `${before}\n\n${after}`;
@@ -264,15 +272,16 @@ function syncAntigravityGlobalRule(home, mode = 'skills') {
   }
 
   const existing = geminiMdStat ? readRegularFileBounded(geminiMdPath, MAX_GEMINI_MD_BYTES, 'GEMINI.md') : '';
-  const blockRe = /<!-- crew-antigravity-1x:start -->[\s\S]*?<!-- crew-antigravity-1x:end -->/;
+  const startIdx = existing.indexOf(RULE_START);
+  const endIdx = startIdx !== -1 ? existing.indexOf(RULE_END, startIdx + RULE_START.length) : -1;
   let next;
-  if (blockRe.test(existing)) {
-    next = existing.replace(blockRe, RULE_BLOCK);
+  if (startIdx !== -1 && endIdx !== -1) {
+    next = existing.slice(0, startIdx) + RULE_BLOCK + existing.slice(endIdx + RULE_END.length);
     if (!next.endsWith('\n')) next += '\n';
   } else if (!existing.trim()) {
     next = RULE_BLOCK + '\n';
   } else {
-    next = existing.replace(/\s+$/, '') + '\n\n' + RULE_BLOCK + '\n';
+    next = existing.trimEnd() + '\n\n' + RULE_BLOCK + '\n';
   }
 
   if (geminiMdStat && next === existing) {

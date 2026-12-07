@@ -108,9 +108,9 @@ const MAX_REGISTRY_BYTES = 524288;
 function readCurrentVersion() {
   try {
     const pkg = readPlainJsonObjectBounded(path.join(ROOT, 'package.json'), 65536, 'package.json');
-    return (typeof pkg.version === 'string' && pkg.version) || '0.2.0';
+    return (typeof pkg.version === 'string' && pkg.version) || '0.2.1';
   } catch {
-    return '0.2.0';
+    return '0.2.1';
   }
 }
 
@@ -763,6 +763,16 @@ function parseTomlStringArrayAt(text, eqEndPos) {
   return { values, endPos: pos };
 }
 
+function isTomlSectionHeader(trimmed) {
+  if (!trimmed || trimmed[0] !== '[' || trimmed[trimmed.length - 1] !== ']') return false;
+  const isArrayTable = trimmed.startsWith('[[') && trimmed.endsWith(']]');
+  const delimLen = isArrayTable ? 2 : 1;
+  if (trimmed.length <= delimLen * 2) return false;
+  const inner = trimmed.slice(delimLen, -delimLen);
+  if (inner.includes(']')) return false;
+  return inner.trim().length > 0;
+}
+
 /**
  * Safely merges a plugin ID into the `[plugins]` section's `enabled = [...]` array in Grok's config.toml,
  * collapsing any duplicate or multiline `enabled = [...]` spans so sibling Crew plugins never overwrite each other.
@@ -797,7 +807,7 @@ function mergeGrokEnabledPluginsToml(tomlContent, pluginId) {
     const trimmedCode = codePart.trim();
     if (!trimmedCode) continue;
 
-    if (/^\[{1,2}\s*[^\]]+\s*\]{1,2}$/.test(trimmedCode)) {
+    if (isTomlSectionHeader(trimmedCode)) {
       if (/^\[\s*plugins\s*\]$/.test(trimmedCode)) {
         hasPluginsSection = true;
         inPlugins = true;
@@ -1038,7 +1048,7 @@ function syncCodex(binPath, home, version, opts) {
     changed = true;
   } else {
     const updated = toml.replace(
-      /(\[plugins\."rainmaker@rainmaker"\]\s*\n\s*enabled\s*=\s*)false/g,
+      /(\[plugins\."rainmaker@rainmaker"\][ \t]*\r?\n[ \t]*enabled[ \t]*=[ \t]*)false/g,
       '$1true'
     );
     if (updated !== toml) {

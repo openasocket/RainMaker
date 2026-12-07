@@ -34,7 +34,7 @@ const SECRETS = [
   ['Stripe live key', /\b(?:sk|rk)_live_[A-Za-z0-9]{20,}/],
   ['Google API key', /\bAIza[0-9A-Za-z_-]{35}\b/],
   ['Anthropic API key', /\bsk-ant-[A-Za-z0-9_-]{20,}/],
-  ['OpenAI API key', /\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+)/],
+  ['OpenAI API key', /\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{0,64}T3BlbkFJ[A-Za-z0-9_-]+)/],
   ['npm token', /\bnpm_[A-Za-z0-9]{36}\b/],
 ];
 
@@ -46,11 +46,60 @@ const UNSAFE_CODE = [
 ];
 
 const UNSAFE_SHELL = [
-  ['piping a download straight into a shell', /\b(?:curl|wget)\b[^|;&\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/],
-  ['TLS verification turned off', /\bcurl\b[^\n;&|]*\s(?:-k|--insecure)\b|NODE_TLS_REJECT_UNAUTHORIZED=0|GIT_SSL_NO_VERIFY=(?:1|true)|\bgit\s+config\b[^\n]*http\.sslVerify\s+false/],
-  ['world-writable permissions', /\bchmod\s+(?:-R\s+)?(?:0?777|a\+rwx|o\+w)\b/],
-  ['skipping git hooks', /\bgit\s+(?:commit|push)\b[^\n;&|]*\s--no-verify\b/],
+  ['piping a download straight into a shell'],
+  ['TLS verification turned off'],
+  ['world-writable permissions'],
+  ['skipping git hooks'],
 ];
+
+const UNSAFE_ENV_TLS_RE = /NODE_TLS_REJECT_UNAUTHORIZED=0|GIT_SSL_NO_VERIFY=(?:1|true)/;
+const UNSAFE_CHMOD_RE = /\bchmod\s+(?:-R\s+)?(?:0?777|a\+rwx|o\+w)\b/;
+const CURL_OR_WGET_RE = /\b(?:curl|wget)\b/;
+const PIPE_TARGET_SHELL_RE = /^\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/;
+const CURL_CMD_RE = /\bcurl\b/;
+const CURL_INSECURE_FLAG_RE = /\s(?:-k|--insecure)\b/;
+const GIT_CONFIG_CMD_RE = /\bgit\s+config\b/;
+const GIT_SSL_VERIFY_FALSE_RE = /http\.sslVerify\s+false/;
+const GIT_COMMIT_OR_PUSH_RE = /\bgit\s+(?:commit|push)\b/;
+const GIT_NO_VERIFY_FLAG_RE = /\s--no-verify\b/;
+
+function findUnsafeShell(text) {
+  const lines = String(text || '').split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const pipes = line.split('|');
+    for (let p = 0; p < pipes.length - 1; p += 1) {
+      const leftClause = pipes[p].split(/[;&]/).pop();
+      if (CURL_OR_WGET_RE.test(leftClause) && PIPE_TARGET_SHELL_RE.test(pipes[p + 1])) {
+        return { kind: 'piping a download straight into a shell', line: i + 1 };
+      }
+    }
+    if (UNSAFE_ENV_TLS_RE.test(line)) {
+      return { kind: 'TLS verification turned off', line: i + 1 };
+    }
+    const gc = GIT_CONFIG_CMD_RE.exec(line);
+    if (gc && GIT_SSL_VERIFY_FALSE_RE.test(line.slice(gc.index + gc[0].length))) {
+      return { kind: 'TLS verification turned off', line: i + 1 };
+    }
+    const segs = line.split(/[;&|]/);
+    for (const seg of segs) {
+      const cm = CURL_CMD_RE.exec(seg);
+      if (cm && CURL_INSECURE_FLAG_RE.test(seg.slice(cm.index + cm[0].length))) {
+        return { kind: 'TLS verification turned off', line: i + 1 };
+      }
+    }
+    if (UNSAFE_CHMOD_RE.test(line)) {
+      return { kind: 'world-writable permissions', line: i + 1 };
+    }
+    for (const seg of segs) {
+      const gm = GIT_COMMIT_OR_PUSH_RE.exec(seg);
+      if (gm && GIT_NO_VERIFY_FLAG_RE.test(seg.slice(gm.index + gm[0].length))) {
+        return { kind: 'skipping git hooks', line: i + 1 };
+      }
+    }
+  }
+  return null;
+}
 
 const FILE_TOOLS = new Set([
   'write',
@@ -86,10 +135,85 @@ const VIBES_REF_RE = /(?:^|[\s/'"=(,])\.ai-audit(?=$|[\s/;&|"'\`),])/;
 const UNTRUSTED_DATA_WRAPPER = /<untrusted_(?:external_human|event|cross_effort)_data\b/i;
 const PROTECTED_MEMORY_REL_RE = /(?:^|\/)(?:(?:memory|enclaves\/[^/]+\/memory)\/agents\/[^/]+\/)?(?:preferences\.jsonl$|learned-skills(?:\/|$))/;
 
-const POLICY_MUTATOR_RE = /\b(?:rm|rmdir|unlink|mv|cp|truncate|dd|shred|tee|jq|touch|ln|chmod|chown|mkdir)\b|\bsed\b[\s\S]*?(?:\s-i(?:\S*)?|\s--in-place(?:=\S*)?)(?=\s|$)|\bnode\b[\s\S]*?(?:\s-e|\s--eval)(?=\s|$)|\bpython3?\b[\s\S]*?(?:\s-c)(?=\s|$)|\bperl\b[\s\S]*?(?:\s-[A-Za-z]*i|\s-e)(?=\s|$)/;
-const INBOX_DESTRUCTIVE_RE = /\b(?:rm|rmdir|unlink|mv|truncate|dd|shred)\b|\bsed\b[\s\S]*?(?:\s-i(?:\S*)?|\s--in-place(?:=\S*)?)(?=\s|$)/;
+const SIMPLE_POLICY_MUTATOR_RE = /\b(?:rm|rmdir|unlink|mv|cp|truncate|dd|shred|tee|jq|touch|ln|chmod|chown|mkdir)\b/;
+const SIMPLE_INBOX_DESTRUCTIVE_RE = /\b(?:rm|rmdir|unlink|mv|truncate|dd|shred)\b/;
+const SED_CMD_RE = /\bsed\b/;
+const SED_INPLACE_FLAG_RE = /(?:\s-i(?:\S*)?|\s--in-place(?:=\S*)?)(?=\s|$)/;
+const NODE_CMD_RE = /\bnode\b/;
+const NODE_EVAL_FLAG_RE = /(?:\s-e|\s--eval)(?=\s|$)/;
+const PYTHON_CMD_RE = /\bpython3?\b/;
+const PYTHON_CODE_FLAG_RE = /\s-c(?=\s|$)/;
+const PERL_CMD_RE = /\bperl\b/;
+const PERL_MUTATE_FLAG_RE = /(?:\s-[A-Za-z]*i|\s-e)(?=\s|$)/;
 const TEE_CMD_RE = /\btee\b/;
-const TEE_APPEND_RE = /\btee\b[\s\S]*?(?:\s-[A-Za-z]*a[A-Za-z]*\b|\s--append\b)/;
+const TEE_APPEND_FLAG_RE = /(?:\s-[A-Za-z]*a[A-Za-z]*\b|\s--append\b)/;
+
+function hasCommandWithFlag(seg, cmdRe, flagRe) {
+  const m = cmdRe.exec(seg);
+  return Boolean(m && flagRe.test(seg.slice(m.index + m[0].length)));
+}
+
+function hasPolicyMutator(seg) {
+  return (
+    SIMPLE_POLICY_MUTATOR_RE.test(seg) ||
+    hasCommandWithFlag(seg, SED_CMD_RE, SED_INPLACE_FLAG_RE) ||
+    hasCommandWithFlag(seg, NODE_CMD_RE, NODE_EVAL_FLAG_RE) ||
+    hasCommandWithFlag(seg, PYTHON_CMD_RE, PYTHON_CODE_FLAG_RE) ||
+    hasCommandWithFlag(seg, PERL_CMD_RE, PERL_MUTATE_FLAG_RE)
+  );
+}
+
+function hasInboxDestructive(seg) {
+  return (
+    SIMPLE_INBOX_DESTRUCTIVE_RE.test(seg) ||
+    hasCommandWithFlag(seg, SED_CMD_RE, SED_INPLACE_FLAG_RE)
+  );
+}
+
+function hasTeeAppend(seg) {
+  return hasCommandWithFlag(seg, TEE_CMD_RE, TEE_APPEND_FLAG_RE);
+}
+
+const SCRIPT_FS_MUTATION_RE = /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdirSync|renameSync|truncateSync|copyFileSync|symlinkSync|symlink|createWriteStream|os\.remove|os\.unlink|os\.symlink|shutil\.rmtree)\b/i;
+const OPEN_MODE_RE = /['"][wax+]/i;
+
+function hasScriptFsMutation(seg) {
+  if (SCRIPT_FS_MUTATION_RE.test(seg)) return true;
+  const lower = String(seg || '').toLowerCase();
+  let pos = 0;
+  while (pos < lower.length) {
+    const idx = lower.indexOf('path(', pos);
+    if (idx === -1) break;
+    if (idx > 0 && /[a-z0-9_]/.test(lower[idx - 1])) {
+      pos = idx + 5;
+      continue;
+    }
+    const close = lower.indexOf(')', idx + 5);
+    if (close === -1) break;
+    if (close > idx + 5 && lower.startsWith('.write_', close + 1)) {
+      return true;
+    }
+    pos = close + 1;
+  }
+  pos = 0;
+  while (pos < lower.length) {
+    const idx = lower.indexOf('open(', pos);
+    if (idx === -1) break;
+    if (idx > 0 && /[a-z0-9_]/.test(lower[idx - 1])) {
+      pos = idx + 5;
+      continue;
+    }
+    const close = lower.indexOf(')', idx + 5);
+    if (close === -1) {
+      return OPEN_MODE_RE.test(lower.slice(idx + 5));
+    }
+    if (OPEN_MODE_RE.test(lower.slice(idx + 5, close))) {
+      return true;
+    }
+    pos = close + 1;
+  }
+  return false;
+}
 
 function lineOf(text, index) {
   return text.slice(0, index).split('\n').length;
@@ -143,17 +267,31 @@ function resolveRealPathBestEffort(rawPath, cwd = process.cwd()) {
   }
 }
 
-function isVibesPath(rawPath, cwd = process.cwd()) {
+function isVibesPath(rawPath, cwd = process.cwd(), realCache = null) {
   const norm = normalizePosix(rawPath);
   if (norm && VIBES_IMMUTABLE_PATH.test(norm)) return true;
-  const real = resolveRealPathBestEffort(rawPath, cwd);
+  const key = `${cwd}::${norm}`;
+  let real;
+  if (realCache && realCache.has(key)) {
+    real = realCache.get(key);
+  } else {
+    real = resolveRealPathBestEffort(rawPath, cwd);
+    if (realCache) realCache.set(key, real);
+  }
   return Boolean(real && VIBES_IMMUTABLE_PATH.test(real));
 }
 
-function isTargetBasename(rawPath, baseName, cwd = process.cwd()) {
+function isTargetBasename(rawPath, baseName, cwd = process.cwd(), realCache = null) {
   const norm = normalizePosix(rawPath);
   if (norm && fileMatchesBasename(norm, baseName)) return true;
-  const real = resolveRealPathBestEffort(rawPath, cwd);
+  const key = `${cwd}::${norm}`;
+  let real;
+  if (realCache && realCache.has(key)) {
+    real = realCache.get(key);
+  } else {
+    real = resolveRealPathBestEffort(rawPath, cwd);
+    if (realCache) realCache.set(key, real);
+  }
   return Boolean(real && fileMatchesBasename(real, baseName));
 }
 
@@ -208,7 +346,7 @@ function extractShellMutatedPaths(command) {
   const raw = String(command || '');
   if (!raw.trim()) return targets;
 
-  const redirRe = /(?:^|[^<])(?:\d+|&)?(?:>>?|>\||<>)\s*("[^"]+"|'[^']+'|[^\s;&|]+)/g;
+  const redirRe = /(?:(?<![<\d])\d+|(?<!<)&)?(?<!<)(?:>>?|>\||<>)\s*("[^"]+"|'[^']+'|[^\s;&|]+)/g;
   let m;
   while ((m = redirRe.exec(raw)) !== null) {
     const t = m[1];
@@ -218,6 +356,7 @@ function extractShellMutatedPaths(command) {
   }
 
   let simCwd = '';
+  const seenTargets = new Set();
   for (const seg of splitShellSegments(raw)) {
     const tokens = tokenizeShell(seg);
     if (!tokens.length) continue;
@@ -242,7 +381,11 @@ function extractShellMutatedPaths(command) {
     }
     const pushTarget = (op, p) => {
       if (!p || p === '-' || p === '--') return;
-      targets.push({ op, raw: p, norm: normalizePosix(p, simCwd), line: 1 });
+      const norm = normalizePosix(p, simCwd);
+      const dedupeKey = `${op}\0${norm}`;
+      if (seenTargets.has(dedupeKey)) return;
+      seenTargets.add(dedupeKey);
+      targets.push({ op, raw: p, norm, line: 1 });
     };
 
     if (['rm', 'unlink', 'shred', 'rmdir', 'touch', 'chmod', 'chown', 'chattr', 'sponge', 'tee'].includes(cmd)) {
@@ -301,7 +444,7 @@ function extractShellMutatedPaths(command) {
         for (const a of args.slice(1)) if (!a.startsWith('-')) pushTarget(`git ${sub}`, a);
       }
     } else if (['node', 'python', 'python3', 'ruby'].includes(cmd)) {
-      if (/\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdirSync|renameSync|truncateSync|copyFileSync|symlinkSync|symlink|createWriteStream|os\.remove|os\.unlink|os\.symlink|shutil\.rmtree|Path\([^)]+\)\.write_|open\([^)]*['"][wax+])/i.test(seg)) {
+      if (hasScriptFsMutation(seg)) {
         const quoted = seg.match(/["']([^"'\n]+)["']/g) || [];
         for (const q of quoted) {
           const inner = q.slice(1, -1);
@@ -466,21 +609,22 @@ function formatSensitiveDetail(issue) {
 function findVibesTamper(tool, input, cwd = process.cwd()) {
   const i = input || {};
   const t = normalizeTool(tool);
+  const realCache = new Map();
   if (SHELL_TOOLS.has(t)) {
     const rawCmd = String(i.command ?? i.cmd ?? i.CommandLine ?? '');
     if (!rawCmd) return null;
     for (const hit of extractShellMutatedPaths(rawCmd)) {
-      if (isVibesPath(hit.raw || hit.norm, cwd)) {
+      if (isVibesPath(hit.raw || hit.norm, cwd, realCache)) {
         return { where: hit.norm || 'this command', line: hit.line || 1 };
       }
     }
     for (const rawSeg of splitShellSegments(rawCmd)) {
       const normSeg = normalizeShellPaths(rawSeg);
       const redirects = extractShellRedirects(normSeg);
-      if (redirects.some((r) => isVibesPath(r.rawTarget || r.target, cwd))) {
+      if (redirects.some((r) => isVibesPath(r.rawTarget || r.target, cwd, realCache))) {
         return { where: 'this command', line: 1 };
       }
-      if (VIBES_REF_RE.test(normSeg) && POLICY_MUTATOR_RE.test(normSeg)) {
+      if (VIBES_REF_RE.test(normSeg) && hasPolicyMutator(normSeg)) {
         return { where: 'this command', line: 1 };
       }
     }
@@ -488,7 +632,7 @@ function findVibesTamper(tool, input, cwd = process.cwd()) {
   }
   if (FILE_TOOLS.has(t)) {
     for (const rawPath of extractFilePaths(tool, i)) {
-      if (isVibesPath(rawPath, cwd)) return { where: rawPath, line: 1 };
+      if (isVibesPath(rawPath, cwd, realCache)) return { where: rawPath, line: 1 };
     }
   }
   return null;
@@ -497,9 +641,10 @@ function findVibesTamper(tool, input, cwd = process.cwd()) {
 function findCrewPolicyTamper(tool, input, cwd = process.cwd()) {
   const i = input || {};
   const t = normalizeTool(tool);
+  const realCache = new Map();
   if (FILE_TOOLS.has(t)) {
     for (const rawPath of extractFilePaths(tool, i)) {
-      if (isTargetBasename(rawPath, CREW_POLICY_FILE, cwd)) {
+      if (isTargetBasename(rawPath, CREW_POLICY_FILE, cwd, realCache)) {
         return `rainmaker blocked this ${tool}: .crew.json is a read-only Crew Executive Policy store (${rawPath}). Only the human owner may modify .crew.json.`;
       }
     }
@@ -509,17 +654,17 @@ function findCrewPolicyTamper(tool, input, cwd = process.cwd()) {
     const rawCmd = String(i.command ?? i.cmd ?? i.CommandLine ?? '');
     if (!rawCmd) return null;
     for (const hit of extractShellMutatedPaths(rawCmd)) {
-      if (isTargetBasename(hit.raw || hit.norm, CREW_POLICY_FILE, cwd)) {
+      if (isTargetBasename(hit.raw || hit.norm, CREW_POLICY_FILE, cwd, realCache)) {
         return `rainmaker blocked this ${tool} command: .crew.json is a read-only Crew Executive Policy store and cannot be mutated, linked, or deleted via shell commands.`;
       }
     }
     for (const rawSeg of splitShellSegments(rawCmd)) {
       const normSeg = normalizeShellPaths(rawSeg);
       const redirects = extractShellRedirects(normSeg);
-      if (redirects.some((r) => isTargetBasename(r.rawTarget || r.target, CREW_POLICY_FILE, cwd))) {
+      if (redirects.some((r) => isTargetBasename(r.rawTarget || r.target, CREW_POLICY_FILE, cwd, realCache))) {
         return `rainmaker blocked this ${tool} command: .crew.json is a read-only Crew Executive Policy store and cannot be modified via shell redirection.`;
       }
-      if (segmentReferencesFile(normSeg, CREW_POLICY_FILE) && POLICY_MUTATOR_RE.test(normSeg)) {
+      if (segmentReferencesFile(normSeg, CREW_POLICY_FILE) && hasPolicyMutator(normSeg)) {
         return `rainmaker blocked this ${tool} command: .crew.json is a read-only Crew Executive Policy store and cannot be mutated or deleted via shell commands.`;
       }
     }
@@ -596,6 +741,7 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env, cwd
   const siblingStores = getSiblingStoreFiles(storeOwner, safeEnv);
   const blockedFromRainmakerStore =
     safeEnv.RAINMAKER_ROLE === 'worker' || (Boolean(activePersona) && activePersona !== 'rainmaker');
+  const realCache = new Map();
 
   if (FILE_TOOLS.has(t)) {
     const filePaths = extractFilePaths(tool, i);
@@ -604,7 +750,7 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env, cwd
 
     for (const rawPath of filePaths) {
       // 1. Dynamic sibling single-owner Crew stores (built-in 12 peers + all dynamically registered peers)
-      const siblingStore = siblingStores.find((store) => isTargetBasename(rawPath, store, cwd));
+      const siblingStore = siblingStores.find((store) => isTargetBasename(rawPath, store, cwd, realCache));
       if (siblingStore) {
         const badCrew = FULL_FILE_WRITE_TOOLS.has(t) || t === 'notebookedit' || t === 'notebook_edit'
           ? checkCrewStoreJson(text, siblingStore, { enforceDeliveryGate })
@@ -614,7 +760,7 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env, cwd
       }
 
       // 2. Single-Owner PM Gatekeeper check on .rainmaker.json
-      if (isTargetBasename(rawPath, RAINMAKER_FILE, cwd)) {
+      if (isTargetBasename(rawPath, RAINMAKER_FILE, cwd, realCache)) {
         if (blockedFromRainmakerStore) {
           return `rainmaker blocked this ${tool} to .rainmaker.json: only Value Val (RainMaker) may mutate .rainmaker.json. Deposit proposals in .rainmaker-inbox.jsonl instead.`;
         }
@@ -630,7 +776,7 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env, cwd
       }
 
       // 3. Censorship & valid-JSONL enforcement on .rainmaker-inbox.jsonl
-      if (isTargetBasename(rawPath, RAINMAKER_INBOX_FILE, cwd)) {
+      if (isTargetBasename(rawPath, RAINMAKER_INBOX_FILE, cwd, realCache)) {
         const badInbox = checkCrewStoreJson(text, RAINMAKER_INBOX_FILE, { enforceDeliveryGate });
         if (badInbox) {
           return `rainmaker blocked this ${tool} to crew store (${RAINMAKER_INBOX_FILE}): ${badInbox}. Crew stores must never contain secrets, URLs, internal hostnames, IPs, or absolute local paths.`;
@@ -646,11 +792,11 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env, cwd
     if (!rawCmd) return null;
 
     for (const hit of extractShellMutatedPaths(rawCmd)) {
-      const siblingHit = siblingStores.find((store) => isTargetBasename(hit.raw || hit.norm, store, cwd));
+      const siblingHit = siblingStores.find((store) => isTargetBasename(hit.raw || hit.norm, store, cwd, realCache));
       if (siblingHit) {
         return `rainmaker blocked this ${tool} mutation of sibling crew store (${siblingHit}): violates Single-Owner Store Rule — RainMaker may only read ${siblingHit} and must never mutate sibling Crew stores.`;
       }
-      if (isTargetBasename(hit.raw || hit.norm, RAINMAKER_FILE, cwd)) {
+      if (isTargetBasename(hit.raw || hit.norm, RAINMAKER_FILE, cwd, realCache)) {
         if (blockedFromRainmakerStore) {
           return `rainmaker blocked this ${tool} mutation to .rainmaker.json: only Value Val (RainMaker) may mutate .rainmaker.json. Deposit proposals in .rainmaker-inbox.jsonl instead.`;
         }
@@ -663,7 +809,7 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env, cwd
       }
       if (
         (hit.op === 'ln-source' || ['rm', 'rmdir', 'unlink', 'mv', 'truncate', 'dd', 'shred', 'sed -i', 'perl -i', 'ln'].includes(hit.op)) &&
-        isTargetBasename(hit.raw || hit.norm, RAINMAKER_INBOX_FILE, cwd)
+        isTargetBasename(hit.raw || hit.norm, RAINMAKER_INBOX_FILE, cwd, realCache)
       ) {
         return `rainmaker blocked this ${tool} command targeting crew store (${RAINMAKER_INBOX_FILE}): cannot delete, link, truncate, or rewrite append-only .rainmaker-inbox.jsonl via shell commands.`;
       }
@@ -679,16 +825,16 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env, cwd
 
       // 1. Dynamic sibling single-owner Crew stores
       for (const siblingStore of siblingStores) {
-        const redirected = redirects.some((r) => isTargetBasename(r.rawTarget || r.target, siblingStore, cwd));
-        const mutated = segmentReferencesFile(normSeg, siblingStore) && POLICY_MUTATOR_RE.test(normSeg);
+        const redirected = redirects.some((r) => isTargetBasename(r.rawTarget || r.target, siblingStore, cwd, realCache));
+        const mutated = segmentReferencesFile(normSeg, siblingStore) && hasPolicyMutator(normSeg);
         if (redirected || mutated) {
           return `rainmaker blocked this ${tool} mutation of sibling crew store (${siblingStore}): violates Single-Owner Store Rule — RainMaker may only read ${siblingStore} and must never mutate sibling Crew stores.`;
         }
       }
 
       // 2. .rainmaker.json shell redirects/mutators
-      const rainmakerRedirect = redirects.some((r) => isTargetBasename(r.rawTarget || r.target, RAINMAKER_FILE, cwd));
-      const rainmakerMutated = segmentReferencesFile(normSeg, RAINMAKER_FILE) && POLICY_MUTATOR_RE.test(normSeg);
+      const rainmakerRedirect = redirects.some((r) => isTargetBasename(r.rawTarget || r.target, RAINMAKER_FILE, cwd, realCache));
+      const rainmakerMutated = segmentReferencesFile(normSeg, RAINMAKER_FILE) && hasPolicyMutator(normSeg);
       if (rainmakerRedirect || rainmakerMutated) {
         if (blockedFromRainmakerStore) {
           return `rainmaker blocked this ${tool} mutation to .rainmaker.json: only Value Val (RainMaker) may mutate .rainmaker.json. Deposit proposals in .rainmaker-inbox.jsonl instead.`;
@@ -702,10 +848,10 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env, cwd
       }
 
       // 3. .rainmaker-inbox.jsonl shell redirects/mutators
-      const inboxRedirects = redirects.filter((r) => isTargetBasename(r.rawTarget || r.target, RAINMAKER_INBOX_FILE, cwd));
-      const rawInboxRedirects = rawRedirects.filter((r) => isTargetBasename(r.rawTarget || r.target, RAINMAKER_INBOX_FILE, cwd));
+      const inboxRedirects = redirects.filter((r) => isTargetBasename(r.rawTarget || r.target, RAINMAKER_INBOX_FILE, cwd, realCache));
+      const rawInboxRedirects = rawRedirects.filter((r) => isTargetBasename(r.rawTarget || r.target, RAINMAKER_INBOX_FILE, cwd, realCache));
       const inboxHasRef = segmentReferencesFile(normSeg, RAINMAKER_INBOX_FILE);
-      const inboxDestructive = inboxHasRef && INBOX_DESTRUCTIVE_RE.test(normSeg);
+      const inboxDestructive = inboxHasRef && hasInboxDestructive(normSeg);
       const inboxTee = inboxHasRef && TEE_CMD_RE.test(normSeg);
 
       if (inboxDestructive) {
@@ -720,7 +866,7 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env, cwd
         if (sens) {
           return `rainmaker blocked this ${tool} write to crew store (${RAINMAKER_INBOX_FILE}): contains ${formatSensitiveDetail(sens)}. Crew stores must never contain secrets, URLs, internal hostnames, IPs, or absolute local paths.`;
         }
-        if (inboxRedirects.some((r) => !r.isAppend) || (inboxTee && !TEE_APPEND_RE.test(normSeg))) {
+        if (inboxRedirects.some((r) => !r.isAppend) || (inboxTee && !hasTeeAppend(normSeg))) {
           return `rainmaker blocked this ${tool} write to crew store (${RAINMAKER_INBOX_FILE}): .rainmaker-inbox.jsonl is append-only (cannot overwrite with > or non-append tee).`;
         }
         if (!parseBashJsonlCandidate(producer)) {
@@ -738,7 +884,7 @@ function findMemoryPoisoning(tool, input, env = process.env, cwd = process.cwd()
   const filePaths = extractFilePaths(tool, input);
   if (filePaths.length === 0) return null;
   const safeEnv = env || process.env;
-  const crewDir = normalizePosix(crewConfigDir(safeEnv)).replace(/\/+$/, '');
+  const crewDir = normalizePosix(crewConfigDir(safeEnv)).replace(/(?<!\/)\/+$/, '');
   const text = String(payload(tool, input) || '');
 
   for (const rawPath of filePaths) {
@@ -853,7 +999,7 @@ function check(tool, input, level, env = process.env, cwd = process.cwd()) {
 
   // EL-04: UNSAFE_SHELL active at default `full` level (and `paranoid`)
   if (SHELL_TOOLS.has(t)) {
-    const unsafeShell = findUnsafe(text, UNSAFE_SHELL);
+    const unsafeShell = findUnsafeShell(text);
     if (unsafeShell) {
       return `rainmaker blocked this ${tool}: ${unsafeShell.kind} (${where}, line ${unsafeShell.line}).`;
     }

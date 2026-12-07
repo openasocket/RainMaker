@@ -22,8 +22,11 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { readPlainJsonObjectBounded, writeAtomicNoFollow } = require('../lib/fs-safe');
 
 const MAX_DESCRIPTOR_BYTES = 32768;
+const MAX_REGISTRY_PERSONA_ENTRIES = 256;
+const MAX_CLAUDE_SETTINGS_BYTES = 524288;
 const PERSONA_ID_RE = /^[a-z][a-z0-9-]{1,47}$/;
 const RESERVED_PERSONA_IDS = new Set(['crew', 'ai-audit', 'maestro', 'all', 'coordinator']);
 
@@ -341,7 +344,7 @@ function loadPersonaRegistry(env = process.env) {
 
   let entries = [];
   try {
-    entries = fs.readdirSync(personasDir).filter((e) => e.endsWith('.json')).sort();
+    entries = fs.readdirSync(personasDir).filter((e) => e.endsWith('.json')).sort().slice(0, MAX_REGISTRY_PERSONA_ENTRIES);
   } catch {
     return { personas, rejected, personasDir };
   }
@@ -512,12 +515,12 @@ function detectCrewEnsemble(selfId, cwd = process.cwd(), env = process.env) {
     const claudeSettingsPath = path.join(claudeRoot, 'settings.json');
     if (safeExists(claudeSettingsPath)) {
       try {
-        const parsed = JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf8'));
+        const parsed = readPlainJsonObjectBounded(claudeSettingsPath, MAX_CLAUDE_SETTINGS_BYTES, 'Claude settings.json', claudeRoot);
         if (parsed && parsed.enabledPlugins && typeof parsed.enabledPlugins === 'object') {
           claudeEnabled = parsed.enabledPlugins;
         }
       } catch {
-        /* ignore malformed settings */
+        /* ignore malformed or symlinked settings */
       }
     }
   }
@@ -799,8 +802,11 @@ function isPersonaHydrated(personaId, sessionId, stateDirPath) {
 function markPersonaHydrated(personaId, sessionId, stateDirPath) {
   if (!stateDirPath) return;
   try {
-    fs.mkdirSync(stateDirPath, { recursive: true });
-    fs.writeFileSync(hydrationMarkerPath(stateDirPath, personaId, sessionId), "1");
+    writeAtomicNoFollow(hydrationMarkerPath(stateDirPath, personaId, sessionId), '1', {
+      label: 'hydration marker',
+      mode: 0o600,
+      dirMode: 0o700,
+    });
   } catch { /* best-effort */ }
 }
 

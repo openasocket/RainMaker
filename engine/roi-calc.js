@@ -48,6 +48,8 @@ const MAX_STDOUT_BYTES = 8192;
 const MAX_INPUT_BYTES = 2 * 1024 * 1024;
 const MAX_TELEMETRY_BYTES = 4 * 1024 * 1024;
 const LONG_CONTEXT_THRESHOLD = 200_000;
+const MAX_INCIDENT_FILES = 1000;
+const MAX_GLOB_PATTERN_LEN = 1024;
 const DEFAULT_CUT_RATIO = 0.8;
 const VALID_ENGINES = new Set(['auto', 'foundry', 'local']);
 const VALID_STATUSES = new Set(['approved', 'in_progress', 'delivered', 'deferred', 'cut', 'pending']);
@@ -808,7 +810,7 @@ function countOpenIncidentsSafe(resolvedCwd, options = {}) {
   let count = 0;
   let entries = [];
   try {
-    entries = fs.readdirSync(incidentsDir, { withFileTypes: true });
+    entries = fs.readdirSync(incidentsDir, { withFileTypes: true }).slice(0, MAX_INCIDENT_FILES);
   } catch (err) {
     if (strictSymlink && isSymlinkError(err)) throw err;
     return 0;
@@ -1543,40 +1545,88 @@ function normalizeRelPath(p) {
 function splitPatternList(raw) {
   return String(raw || '')
     .split(',')
-    .map((s) => s.trim().replace(/^[`'"]+|[`'"]+$/g, '').trim())
+    .map((s) => s.trim().replace(/^[`'"]+/, '').replace(/(?<![`'"])[`'"]+$/, '').trim())
     .filter(Boolean);
 }
 
-function escapeRegexLiteral(ch) {
-  return ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function compileGlobSegmentRegex(pattern) {
+function compileGlobNfa(pattern) {
   const norm = normalizeRelPath(pattern);
-  if (!norm) return null;
-  let regexStr = '^';
-  for (let i = 0; i < norm.length; i += 1) {
+  if (!norm || norm.length > MAX_GLOB_PATTERN_LEN) return null;
+  const states = [];
+  for (let i = 0; i < norm.length; ) {
     const ch = norm[i];
     if (ch === '*') {
       if (norm[i + 1] === '*') {
         if (norm[i + 2] === '/') {
-          regexStr += '(?:.*/)?';
-          i += 2;
+          const prev = states[states.length - 1];
+          if (!prev || prev.kind !== 'ds_dir_in') {
+            states.push({ kind: 'ds_dir_opt', epsilonJump: 2 });
+            states.push({ kind: 'ds_dir_in', epsilonJump: 0 });
+          }
+          i += 3;
         } else {
-          regexStr += '.*';
-          i += 1;
+          const prev = states[states.length - 1];
+          if (!prev || prev.kind !== 'doublestar') {
+            states.push({ kind: 'doublestar', epsilonJump: 1 });
+          }
+          i += 2;
         }
       } else {
-        regexStr += '[^/]*';
+        const prev = states[states.length - 1];
+        if (!prev || prev.kind !== 'star') {
+          states.push({ kind: 'star', epsilonJump: 1 });
+        }
+        i += 1;
       }
     } else if (ch === '?') {
-      regexStr += '[^/]';
+      states.push({ kind: 'qmark', epsilonJump: 0 });
+      i += 1;
     } else {
-      regexStr += escapeRegexLiteral(ch);
+      states.push({ kind: 'lit', ch: ch.charCodeAt(0), epsilonJump: 0 });
+      i += 1;
     }
   }
-  regexStr += '$';
-  return new RegExp(regexStr);
+  return states;
+}
+
+function matchGlobLinear(str, compiledStates) {
+  if (!compiledStates) return false;
+  const m = compiledStates.length;
+  let dp = new Uint8Array(m + 1);
+  dp[0] = 1;
+  const closeEpsilon = (arr) => {
+    for (let j = 0; j < m; j += 1) {
+      const jump = compiledStates[j].epsilonJump;
+      if (arr[j] && jump > 0) arr[j + jump] = 1;
+    }
+  };
+  closeEpsilon(dp);
+
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    const isSlash = code === 47; // '/'
+    const next = new Uint8Array(m + 1);
+    for (let j = 0; j < m; j += 1) {
+      if (!dp[j]) continue;
+      const st = compiledStates[j];
+      if (st.kind === 'ds_dir_opt' || st.kind === 'ds_dir_in') {
+        const base = st.kind === 'ds_dir_opt' ? j : j - 1;
+        next[base + 1] = 1;
+        if (isSlash) next[base + 2] = 1;
+      } else if (st.kind === 'doublestar') {
+        next[j] = 1;
+      } else if (st.kind === 'star') {
+        if (!isSlash) next[j] = 1;
+      } else if (st.kind === 'qmark') {
+        if (!isSlash) next[j + 1] = 1;
+      } else if (st.ch === code) {
+        next[j + 1] = 1;
+      }
+    }
+    closeEpsilon(next);
+    dp = next;
+  }
+  return dp[m] === 1;
 }
 
 function matchesCutlinePattern(filePath, pattern) {
@@ -1593,11 +1643,11 @@ function matchesCutlinePattern(filePath, pattern) {
     return false;
   }
 
-  const re = compileGlobSegmentRegex(cleanPat);
-  if (!re) return false;
-  if (re.test(cleanFile)) return true;
+  const compiled = compileGlobNfa(cleanPat);
+  if (!compiled) return false;
+  if (matchGlobLinear(cleanFile, compiled)) return true;
   if (!cleanPat.includes('/')) {
-    return re.test(path.posix.basename(cleanFile));
+    return matchGlobLinear(path.posix.basename(cleanFile), compiled);
   }
   return false;
 }
@@ -1624,7 +1674,7 @@ function parseCutlineRules(rawLedger = {}) {
 
   const forbiddenPatterns = [];
   const addPattern = (pat, ruleText) => {
-    let raw = String(pat || '').trim().replace(/^[`'"]+|[`'"]+$/g, '').trim();
+    let raw = String(pat || '').trim().replace(/^[`'"]+/, '').replace(/(?<![`'"])[`'"]+$/, '').trim();
     if (!raw) return;
     let negated = false;
     if (raw.startsWith('!')) {
@@ -1706,7 +1756,7 @@ function parseCutlineRules(rawLedger = {}) {
       continue;
     }
 
-    const impMatch = /^(?:no|do\s+not|don't|never|forbid(?:den)?|avoid)\s+(?:changes?|edits?|modifications?|writes?|touch(?:ing)?|files?|adding|creating)\s+(?:in|to|under|matching)?\s*[`'"]?([^\s`'"]+)[`'"]?$/i.exec(text);
+    const impMatch = /^(?:no|do\s+not|don't|never|forbid(?:den)?|avoid)\s+(?:changes?|edits?|modifications?|writes?|touch(?:ing)?|files?|adding|creating)\s+(?:(?:in|to|under|matching)\s+)?[`'"]?([^\s`'"]+)[`'"]?$/i.exec(text);
     if (impMatch) {
       const candidate = impMatch[1];
       if (candidate.includes('/') || candidate.includes('*')) {
@@ -1746,12 +1796,32 @@ function expandGitNumstatPath(fileRaw) {
   if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
     raw = raw.slice(1, -1);
   }
-  const braceMatch = /^(.*)\{([^{}]*)\s+=>\s+([^{}]*)\}(.*)$/.exec(raw);
-  if (braceMatch) {
-    const prefix = braceMatch[1] || '';
-    const oldMid = braceMatch[2] || '';
-    const newMid = braceMatch[3] || '';
-    const suffix = braceMatch[4] || '';
+  let braceOpen = -1;
+  let braceClose = -1;
+  let oldMid = '';
+  let newMid = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw[i] !== '{') continue;
+    const close = raw.indexOf('}', i + 1);
+    if (close === -1) break;
+    const nextOpen = raw.indexOf('{', i + 1);
+    if (nextOpen !== -1 && nextOpen < close) {
+      i = nextOpen - 1;
+      continue;
+    }
+    const inner = raw.slice(i + 1, close);
+    const arrowPos = inner.indexOf('=>');
+    if (arrowPos > 0 && /\s/.test(inner[arrowPos - 1]) && arrowPos + 2 < inner.length && /\s/.test(inner[arrowPos + 2])) {
+      braceOpen = i;
+      braceClose = close;
+      oldMid = inner.slice(0, arrowPos).trimEnd();
+      newMid = inner.slice(arrowPos + 2).trimStart();
+    }
+    i = close;
+  }
+  if (braceOpen !== -1) {
+    const prefix = raw.slice(0, braceOpen);
+    const suffix = raw.slice(braceClose + 1);
     const collapse = (s) => normalizeRelPath(s.replace(/\/+/g, '/').replace(/^\/+/, ''));
     return {
       isRename: true,
@@ -2081,7 +2151,7 @@ function evaluateAcceptanceProof(rawProof) {
   const hasCommandEvidence = (
     /\b(?:node|npm|npx|pnpm|yarn|bun|pytest|python3?|cargo|go\s+test|jest|vitest|mocha|rspec|phpunit|mvn|gradle|make|bash|sh|deno|crew(?:-bench)?|git|curl)\s+[^\s]+/i.test(proof) ||
     /(?:^|\s)--(?:test|check|json|verify|audit)\b/i.test(proof) ||
-    /\b[\w./-]+\.(?:test|spec)\.[a-z0-9]+\b/i.test(proof)
+    /(?<![\w./-])[\w./-]+\.(?:test|spec)\.[a-z0-9]+\b/i.test(proof)
   );
   const hasExitZero = /\bexit(?:\s+code)?\s*[=:]?\s*0\b|\brc\s*=\s*0\b|\bstatus\s*=\s*0\b/i.test(proof);
   const hasCountEvidence = /\b\d+\s*\/\s*\d+\b|\b\d+\s+(?:pass(?:ed|ing)?|tests?|assertions?|specs?|checks?|suites?)\b|\b(?:0|zero)\s+(?:fail(?:ure)?s?|errors?|skips?)\b|\b100%\s*(?:pass(?:ed|ing)?|ok)?\b|\bpasses?\s+100%\b/i.test(proof);
@@ -2532,7 +2602,7 @@ function triageInboxReadOnly(options = {}) {
       isFencedUntrusted
     );
     const rawPriority = String(rawObj.priority || '').trim().toUpperCase();
-    const strippedForClaimProbe = rawSummary.replace(/<\s*\/?\s*untrusted_(?:external_human|event|cross_effort)_data\b[^>]*>/gi, ' ');
+    const strippedForClaimProbe = rawSummary.replace(/<\s*(?:\/\s*)?untrusted_(?:external_human|event|cross_effort)_data\b[^>]*>/gi, ' ');
     const claimedSafeGate = (
       rawObj.isSafeGateFailure === true ||
       rawObj.is_safe_gate_failure === true ||

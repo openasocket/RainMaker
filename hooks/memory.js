@@ -6,12 +6,21 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const {
+  readRegularFileBounded,
+  readPlainJsonObjectBounded,
+  appendLineNoFollow,
+  assertNotSymlinkIfExists,
+} = require('../lib/fs-safe');
 const { crewConfigDir, writeAtomic } = require('./lib');
 const { SENSITIVE_TEXT, stripSpoofedWireTags } = require('./ledger');
 
 const PERSONA_ID = 'rainmaker';
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const MAX_LINE_BYTES = 4095; // Strictly < 4096 UTF-8 bytes including trailing LF
+const MAX_MEMORY_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_SKILL_FILE_BYTES = 256 * 1024;
+const MAX_WALK_NODES = 2000;
 const DEFAULT_INJECTION_TOKENS = 2000;
 const HARD_CAP_INJECTION_TOKENS = 2500;
 const CHARS_PER_TOKEN = 4;
@@ -25,7 +34,42 @@ const UNTRUSTED_SOURCES = new Set(['external_human', 'event', 'cross_effort', 'w
 const UNTRUSTED_WRAPPER_RE = /<\/?untrusted_(?:external_human|event|cross_effort)_data\b/i;
 
 // Extra high-confidence secret scrubbers beyond SENSITIVE_TEXT so secrets never persist to memory.
-const EXTRA_SECRETS_RE = /(?:-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY(?: BLOCK)?-----|-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----|\bAIza[0-9A-Za-z_-]{35}\b|\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b|\bsk-ant-[A-Za-z0-9_-]{20,}\b)/g;
+const PEM_BEGIN_RE = /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/g;
+const PEM_END_ANCHORED_RE = /^-----END [A-Z ]+PRIVATE KEY(?: BLOCK)?-----/;
+const MAX_PEM_BLOCK_SPAN = 16384;
+const EXTRA_SECRETS_RE = /(?:\bAIza[0-9A-Za-z_-]{35}\b|\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b|\bsk-ant-[A-Za-z0-9_-]{20,}\b)/g;
+
+function redactPemBlocks(text, replacement = '[redacted]') {
+  if (typeof text !== 'string' || !text.includes('-----BEGIN ')) return text;
+  if (!text.includes('-----END ')) {
+    PEM_BEGIN_RE.lastIndex = 0;
+    const out = text.replace(PEM_BEGIN_RE, replacement);
+    PEM_BEGIN_RE.lastIndex = 0;
+    return out;
+  }
+  PEM_BEGIN_RE.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let m;
+  while ((m = PEM_BEGIN_RE.exec(text)) !== null) {
+    if (m.index < cursor) continue;
+    out += text.slice(cursor, m.index) + replacement;
+    const beginEnd = m.index + m[0].length;
+    const nextEndIdx = text.indexOf('-----END ', beginEnd);
+    if (nextEndIdx !== -1 && nextEndIdx - beginEnd <= MAX_PEM_BLOCK_SPAN) {
+      const endMatch = PEM_END_ANCHORED_RE.exec(text.slice(nextEndIdx, nextEndIdx + 64));
+      if (endMatch) {
+        cursor = nextEndIdx + endMatch[0].length;
+        PEM_BEGIN_RE.lastIndex = cursor;
+        continue;
+      }
+    }
+    cursor = beginEnd;
+  }
+  PEM_BEGIN_RE.lastIndex = 0;
+  if (cursor === 0) return text;
+  return out + text.slice(cursor);
+}
 
 const GRPO_SIGNAL_DELTAS = Object.freeze({
   vv_accepted: { score: 0.12, confidence: 0.08 },
@@ -71,7 +115,7 @@ function scrubMemoryText(text, maxLen = 3600, { preserveNewlines = false } = {})
   if (typeof text !== 'string') return '';
   SENSITIVE_TEXT.lastIndex = 0;
   EXTRA_SECRETS_RE.lastIndex = 0;
-  let cleaned = stripSpoofedWireTags(text)
+  let cleaned = redactPemBlocks(stripSpoofedWireTags(text), '[redacted]')
     .replace(EXTRA_SECRETS_RE, '[redacted]')
     .replace(SENSITIVE_TEXT, '[redacted]');
   SENSITIVE_TEXT.lastIndex = 0;
@@ -91,17 +135,35 @@ function scrubMemoryText(text, maxLen = 3600, { preserveNewlines = false } = {})
   return maxLen > 0 ? cleaned.slice(0, maxLen) : cleaned;
 }
 
-function scrubDeep(value, depth = 0) {
-  if (depth > 8) return '[truncated]';
+function scrubDeep(value, depth = 0, seen = new WeakSet(), state = { nodes: 0 }) {
+  if (depth > 8 || state.nodes >= MAX_WALK_NODES) return '[truncated]';
+  state.nodes += 1;
   if (typeof value === 'string') return scrubMemoryText(value, 1000);
-  if (Array.isArray(value)) return value.slice(0, 64).map((item) => scrubDeep(item, depth + 1));
-  if (value && typeof value === 'object') {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      const cleanKey = scrubMemoryText(String(k), 64);
-      if (cleanKey) out[cleanKey] = scrubDeep(v, depth + 1);
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return '[circular]';
+    seen.add(value);
+    try {
+      return value.slice(0, 64).map((item) => scrubDeep(item, depth + 1, seen, state));
+    } finally {
+      seen.delete(value);
     }
-    return out;
+  }
+  if (value && typeof value === 'object') {
+    if (seen.has(value)) return '[circular]';
+    seen.add(value);
+    try {
+      const out = {};
+      let keyCount = 0;
+      for (const [k, v] of Object.entries(value)) {
+        if (keyCount >= 256 || state.nodes >= MAX_WALK_NODES) break;
+        keyCount += 1;
+        const cleanKey = scrubMemoryText(String(k), 64);
+        if (cleanKey) out[cleanKey] = scrubDeep(v, depth + 1, seen, state);
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
   }
   return value;
 }
@@ -128,14 +190,33 @@ function normalizeTrustTier(value, fallback = 'inferred-agent') {
   return ALLOWED_TRUST_TIERS.has(v) ? v : fallback;
 }
 
-function collectStrings(value, acc = [], depth = 0) {
-  if (depth > 6 || acc.length > 200) return acc;
+function collectStrings(value, acc = [], depth = 0, seen = new WeakSet(), state = { nodes: 0 }) {
+  if (depth > 6 || acc.length > 200 || state.nodes >= MAX_WALK_NODES) return acc;
+  state.nodes += 1;
   if (typeof value === 'string') {
     acc.push(value);
   } else if (Array.isArray(value)) {
-    for (const item of value) collectStrings(item, acc, depth + 1);
+    if (seen.has(value)) return acc;
+    seen.add(value);
+    try {
+      for (const item of value) {
+        if (acc.length > 200 || state.nodes >= MAX_WALK_NODES) break;
+        collectStrings(item, acc, depth + 1, seen, state);
+      }
+    } finally {
+      seen.delete(value);
+    }
   } else if (value && typeof value === 'object') {
-    for (const v of Object.values(value)) collectStrings(v, acc, depth + 1);
+    if (seen.has(value)) return acc;
+    seen.add(value);
+    try {
+      for (const v of Object.values(value)) {
+        if (acc.length > 200 || state.nodes >= MAX_WALK_NODES) break;
+        collectStrings(v, acc, depth + 1, seen, state);
+      }
+    } finally {
+      seen.delete(value);
+    }
   }
   return acc;
 }
@@ -417,7 +498,7 @@ function readJsonlFile(filePath) {
   if (!fs.existsSync(filePath)) return [];
   const rows = [];
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
+    const raw = readRegularFileBounded(filePath, MAX_MEMORY_FILE_BYTES, 'memory JSONL');
     for (const line of raw.split('\n')) {
       const t = line.trim();
       if (!t.startsWith('{')) continue;
@@ -426,7 +507,7 @@ function readJsonlFile(filePath) {
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) rows.push(parsed);
       } catch { /* skip malformed line */ }
     }
-  } catch { /* ignore unreadable file */ }
+  } catch { /* ignore unreadable or symlinked file */ }
   return rows;
 }
 
@@ -548,8 +629,11 @@ function appendMemoryRecord(bucketOrRecord, recordOrOptions, maybeOptions) {
   }
 
   const { record, line } = encodeJsonlWithinBudget(envelope, MAX_LINE_BYTES);
-  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  fs.appendFileSync(filePath, line + '\n', { encoding: 'utf8', mode: 0o600 });
+  appendLineNoFollow(filePath, line + '\n', {
+    label: 'memory JSONL',
+    mode: 0o600,
+    dirMode: 0o700,
+  });
   return record;
 }
 
@@ -600,7 +684,7 @@ function readMemoryBucket(bucket, options = {}) {
     const dir = compartment.learnedSkillsDir;
     if (!fs.existsSync(dir)) return [];
     const entries = fs.readdirSync(dir, { withFileTypes: true })
-      .filter((ent) => ent.isFile() && ent.name.endsWith('.md'))
+      .filter((ent) => ent.isFile() && !ent.isSymbolicLink() && ent.name.endsWith('.md'))
       .map((ent) => ent.name)
       .sort();
     const out = [];
@@ -609,7 +693,7 @@ function readMemoryBucket(bucket, options = {}) {
       if (!SLUG_RE.test(slug)) continue;
       const fullPath = assertContained(dir, path.join(dir, file));
       try {
-        const raw = fs.readFileSync(fullPath, 'utf8');
+        const raw = readRegularFileBounded(fullPath, MAX_SKILL_FILE_BYTES, 'learned skill', dir);
         out.push(parseLearnedSkillMd(raw, slug, compartment));
       } catch { /* ignore unreadable skill file */ }
     }
@@ -620,8 +704,7 @@ function readMemoryBucket(bucket, options = {}) {
     const filePath = resolveBucketFile('canon-truth', compartment, options);
     if (!fs.existsSync(filePath)) return null;
     try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+      return readPlainJsonObjectBounded(filePath, MAX_MEMORY_FILE_BYTES, 'canon-truth.json');
     } catch {
       return null;
     }
@@ -708,8 +791,11 @@ function appendCausalGraphEdge(teamSlug, edge, options = {}) {
   if (raw.outcome) envelope.outcome = scrubMemoryText(String(raw.outcome), 240);
 
   const { record, line } = encodeJsonlWithinBudget(envelope, MAX_LINE_BYTES);
-  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  fs.appendFileSync(filePath, line + '\n', { encoding: 'utf8', mode: 0o600 });
+  appendLineNoFollow(filePath, line + '\n', {
+    label: 'causal-graph JSONL',
+    mode: 0o600,
+    dirMode: 0o700,
+  });
   return record;
 }
 
@@ -765,8 +851,11 @@ function recordGrpoSignal(signal, options = {}) {
   if (targetBucket) envelope.targetBucket = targetBucket;
 
   const { record, line } = encodeJsonlWithinBudget(envelope, MAX_LINE_BYTES);
-  fs.mkdirSync(path.dirname(compartment.grpoFile), { recursive: true, mode: 0o700 });
-  fs.appendFileSync(compartment.grpoFile, line + '\n', { encoding: 'utf8', mode: 0o600 });
+  appendLineNoFollow(compartment.grpoFile, line + '\n', {
+    label: 'grpo-signals JSONL',
+    mode: 0o600,
+    dirMode: 0o700,
+  });
   return { ...record, updatedTarget };
 }
 
@@ -805,7 +894,7 @@ function applyGrpoUpdateInCompartment(compartment, targetId, targetBucket, score
         const slug = f.slice(0, -3);
         if (!SLUG_RE.test(slug)) continue;
         const fullPath = assertContained(dir, path.join(dir, f));
-        const parsed = parseLearnedSkillMd(fs.readFileSync(fullPath, 'utf8'), slug, compartment);
+        const parsed = parseLearnedSkillMd(readRegularFileBounded(fullPath, MAX_SKILL_FILE_BYTES, 'learned skill', dir), slug, compartment);
         if (parsed.id === targetId || parsed.slug === targetId) {
           const updated = {
             ...parsed,
@@ -945,11 +1034,20 @@ function buildMemoryInjection(options = {}) {
     result = lines.join('\n');
   }
   if (estimateTokens(result) > tokenBudget) {
-    const maxBytes = Math.max(0, tokenBudget * CHARS_PER_TOKEN);
-    result = result.slice(0, maxBytes);
-    while (estimateTokens(result) > tokenBudget && result.length > 0) {
-      result = result.slice(0, -16);
+    let lo = 0;
+    let hi = Math.min(result.length, Math.max(0, tokenBudget * CHARS_PER_TOKEN));
+    let best = '';
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const candidate = result.slice(0, mid);
+      if (estimateTokens(candidate) <= tokenBudget) {
+        best = candidate;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
     }
+    result = best;
   }
   return result;
 }
@@ -1047,7 +1145,7 @@ function pinMemory(id, options = {}) {
       const slug = f.slice(0, -3);
       if (!SLUG_RE.test(slug)) continue;
       const fullPath = assertContained(dir, path.join(dir, f));
-      const parsed = parseLearnedSkillMd(fs.readFileSync(fullPath, 'utf8'), slug, compartment);
+      const parsed = parseLearnedSkillMd(readRegularFileBounded(fullPath, MAX_SKILL_FILE_BYTES, 'learned skill', dir), slug, compartment);
       if (parsed.id === targetId || parsed.slug === targetId) {
         const updated = {
           ...parsed,
@@ -1107,7 +1205,7 @@ function editMemory(id, newTextOrPatch, options = {}) {
       const slug = f.slice(0, -3);
       if (!SLUG_RE.test(slug)) continue;
       const fullPath = assertContained(dir, path.join(dir, f));
-      const parsed = parseLearnedSkillMd(fs.readFileSync(fullPath, 'utf8'), slug, compartment);
+      const parsed = parseLearnedSkillMd(readRegularFileBounded(fullPath, MAX_SKILL_FILE_BYTES, 'learned skill', dir), slug, compartment);
       if (parsed.id === targetId || parsed.slug === targetId) {
         assertMemoryWriteAuthority('learned-skills', patch, opts);
         const nextSummary = patch.summary !== undefined
@@ -1156,8 +1254,9 @@ function forgetMemory(id, options = {}) {
       const slug = f.slice(0, -3);
       if (!SLUG_RE.test(slug)) continue;
       const fullPath = assertContained(dir, path.join(dir, f));
-      const parsed = parseLearnedSkillMd(fs.readFileSync(fullPath, 'utf8'), slug, compartment);
+      const parsed = parseLearnedSkillMd(readRegularFileBounded(fullPath, MAX_SKILL_FILE_BYTES, 'learned skill', dir), slug, compartment);
       if (parsed.id === targetId || parsed.slug === targetId) {
+        assertNotSymlinkIfExists(fullPath, 'learned skill');
         fs.unlinkSync(fullPath);
         return { removed: true, id: parsed.id, slug, bucket: 'learned-skills' };
       }
@@ -1174,7 +1273,7 @@ function resetMemory(options = {}) {
 
   for (const bucket of TIER1_JSONL_BUCKETS) {
     const filePath = resolveBucketFile(bucket, compartment);
-    if (fs.existsSync(filePath)) {
+    if (assertNotSymlinkIfExists(filePath, `${bucket}.jsonl`)) {
       fs.unlinkSync(filePath);
       removedFiles.push(path.basename(filePath));
     }
@@ -1184,12 +1283,14 @@ function resetMemory(options = {}) {
     const files = fs.readdirSync(compartment.learnedSkillsDir).filter((f) => f.endsWith('.md')).sort();
     for (const f of files) {
       const fullPath = assertContained(compartment.learnedSkillsDir, path.join(compartment.learnedSkillsDir, f));
-      fs.unlinkSync(fullPath);
-      removedFiles.push(`learned-skills/${f}`);
+      if (assertNotSymlinkIfExists(fullPath, 'learned skill')) {
+        fs.unlinkSync(fullPath);
+        removedFiles.push(`learned-skills/${f}`);
+      }
     }
   }
 
-  if (opts.includeGrpo !== false && fs.existsSync(compartment.grpoFile)) {
+  if (opts.includeGrpo !== false && assertNotSymlinkIfExists(compartment.grpoFile, 'grpo-signals.jsonl')) {
     fs.unlinkSync(compartment.grpoFile);
     removedFiles.push('grpo-signals.jsonl');
   }
@@ -1198,7 +1299,7 @@ function resetMemory(options = {}) {
     for (const tb of ['canon-truth', 'causal-graph']) {
       try {
         const fp = resolveBucketFile(tb, compartment, opts);
-        if (fs.existsSync(fp)) {
+        if (assertNotSymlinkIfExists(fp, tb)) {
           fs.unlinkSync(fp);
           removedFiles.push(path.basename(fp));
         }

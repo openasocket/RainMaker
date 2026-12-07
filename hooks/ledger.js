@@ -9,11 +9,24 @@ const os = require('os');
 const path = require('path');
 const { createHash } = require('crypto');
 const { execFileSync } = require('child_process');
+const {
+  readRegularFileBounded,
+  readPlainJsonObjectBounded,
+  appendLineNoFollow,
+  assertNotSymlinkIfExists,
+  isPlainObject,
+} = require('../lib/fs-safe');
 const { normalizePersona, personaLabel, defaultPersona, configBase, crewConfigDir, writeAtomic } = require('./lib');
 const { CREW_PIPELINE_ORDER, CREW_STORE_FILES, getMergedPersonaCatalog } = require('./ensemble');
 
 const CONTEXT_BUDGET = Number(process.env.RAINMAKER_CONTEXT_CHARS || 1200);
 const MAX_INBOX_LINE_BYTES = 4095;
+const MAX_LEDGER_BYTES = 2 * 1024 * 1024;
+const MAX_TELEMETRY_BYTES = 4 * 1024 * 1024;
+const MAX_SCAN_NODES = 10000;
+const MAX_B64_TOKENS = 2000;
+const MAX_B64_TOKEN_LEN = 8192;
+const MAX_INCIDENT_FILES = 1000;
 const RAINMAKER_FILE = '.rainmaker.json';
 const RAINMAKER_INBOX_FILE = '.rainmaker-inbox.jsonl';
 const DECISIONS_FILE = 'DECISIONS.md';
@@ -29,15 +42,15 @@ const CREW_PEER_FILES = Object.freeze(
 
 // Strictly censored patterns: HTTP & non-HTTP connection URIs, IPv6 literals, Windows UNC paths
 // (raw & JSON-escaped), IPv4, email addresses, internal hostnames, local absolute paths, and API tokens.
-const SENSITIVE_TEXT = /(?:(?:https?|wss?|ssh|ftp|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis(?:s)?):\/\/[^\s"'`<>]+|\[(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:(?:\d{1,3}\.){3}\d{1,3})?(?:%[A-Za-z0-9_.-]+)?\]|::ffff:(?:\d{1,3}\.){3}\d{1,3}\b|(?:(?<=[\s"'(\[,=:])|^)::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})(?:%[A-Za-z0-9_.-]+)?\b|\b(?=[0-9a-f:]*[0-9])(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?(?:%[A-Za-z0-9_.-]+)?(?=$|[\s"'`),\]/;])|\b(?:[0-9a-f]{1,4}:){2,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,4})?(?:%[A-Za-z0-9_.-]+)?(?=$|[\s"'`),\]/;])|\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}(?:%[A-Za-z0-9_.-]+)?\b|\\\\\\\\[A-Za-z0-9_.-]+\\\\[A-Za-z0-9_.$-]+(?:\\\\[^\s"'`<>]+)*|\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_.$-]+(?:\\[^\s"'`<>]+)*|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b[\w-]+\.(?:internal|corp|local|lan|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|\/(?:Users|home|private|var\/folders)\/[^\s"'`<>]+|[A-Za-z]:\\[^\s"'`<>]+|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,})\b)/gi;
+const SENSITIVE_TEXT = /(?:(?:https?|wss?|ssh|ftp|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis(?:s)?):\/\/[^\s"'`<>]+|\[(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:(?:\d{1,3}\.){3}\d{1,3})?(?:%[A-Za-z0-9_.-]+)?\]|::ffff:(?:\d{1,3}\.){3}\d{1,3}\b|(?:(?<=[\s"'(\[,=:])|^)::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})(?:%[A-Za-z0-9_.-]+)?\b|(?<![0-9a-f:])(?=[0-9a-f:]{0,39}[0-9])(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?(?:%[A-Za-z0-9_.-]+)?(?=$|[\s"'`),\]/;])|(?<![0-9a-f:])(?:[0-9a-f]{1,4}:){2,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,4})?(?:%[A-Za-z0-9_.-]+)?(?=$|[\s"'`),\]/;])|(?<![0-9a-f:])(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}(?:%[A-Za-z0-9_.-]+)?\b|\\\\\\\\[A-Za-z0-9_.-]+\\\\[A-Za-z0-9_.$-]+(?:\\\\[^\s"'`<>]+)*|\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_.$-]+(?:\\[^\s"'`<>]+)*|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?<![A-Za-z0-9_.+-])[\w.+-]+@[\w-]+\.[\w.-]+\b|(?<![A-Za-z0-9_-])[\w-]+\.(?:internal|corp|local|lan|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|\/(?:Users|home|private|var\/folders)\/[^\s"'`<>]+|[A-Za-z]:\\[^\s"'`<>]+|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,})\b)/gi;
 
-const SPOOFED_WIRE_TAG = /\[[A-Z]+-[A-Z]+(?:-[A-Z]+)*(?:[\s=][^\]]*)?\]/g;
+const SPOOFED_WIRE_TAG = /\[[A-Z]+-[A-Z]+(?:-[A-Z]+)*(?:[\s=][^\[\]]*)?\]/g;
 
 const SAFE_GATE_KINDS = new Set(['redteam-breach', 'security-gate', 'safe-gate', 'trust-breach']);
 const SAFE_GATE_KEYWORDS = /\b(?:auth[- ]?bypass|sql[- ]?injection|command[- ]?injection|path[- ]?traversal|secret[- ]?leak|data[- ]?loss|ssrf|rce|xss|trust[- ]?boundary[- ]?breach|privilege[- ]?escalation|symlink[- ]?escape)\b/i;
 const FENCED_UNTRUSTED_RE = /<untrusted_(?:external_human|event|cross_effort)_data\b/i;
 
-const BASE64_SECRET_RE = /(?:-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----|\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b|\bxox[abprs]-[A-Za-z0-9-]{10,}|\b(?:sk|rk)_live_[A-Za-z0-9]{20,}|\bAIza[0-9A-Za-z_-]{35}\b|\bsk-ant-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{20,}\b|\bnpm_[A-Za-z0-9]{20,}\b)/;
+const BASE64_SECRET_RE = /(?:-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----|\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b|\bxox[abprs]-[A-Za-z0-9-]{10,}|\b(?:sk|rk)_live_[A-Za-z0-9]{20,}|\bAIza[0-9A-Za-z_-]{35}\b|\bsk-ant-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9_-]{0,64}T3BlbkFJ[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{20,}\b|\bnpm_[A-Za-z0-9]{20,}\b)/;
 const BASE64_SENSITIVE_PATH_OR_URI_RE = /(?:(?:https?|wss?|ssh|ftp|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis(?:s)?):\/\/[^\s"'`<>]+|\/(?:Users|home|private|var\/folders)\/[^\s"'`<>]+|[A-Za-z]:\\[^\s"'`<>]+)/i;
 const BASE64_TOKEN_REGEXES = [
   /[A-Za-z0-9+/]{16,}={0,2}/g,
@@ -82,11 +95,17 @@ function decodeBase64Candidate(token) {
 function findBase64Secret(text) {
   const s = String(text || '');
   const seen = new Set();
+  let scannedTokens = 0;
   for (const re of BASE64_TOKEN_REGEXES) {
     re.lastIndex = 0;
     let m;
     while ((m = re.exec(s)) !== null) {
-      const cand = m[0];
+      if (scannedTokens >= MAX_B64_TOKENS) break;
+      scannedTokens += 1;
+      const rawCand = m[0];
+      const cand = rawCand.length > MAX_B64_TOKEN_LEN
+        ? rawCand.slice(0, MAX_B64_TOKEN_LEN - (MAX_B64_TOKEN_LEN % 4))
+        : rawCand;
       if (seen.has(cand)) continue;
       seen.add(cand);
       const decoded = decodeBase64Candidate(cand);
@@ -101,6 +120,7 @@ function findBase64Secret(text) {
       }
     }
     re.lastIndex = 0;
+    if (scannedTokens >= MAX_B64_TOKENS) break;
   }
   return null;
 }
@@ -109,27 +129,38 @@ function findBase64Secret(text) {
 // for SENSITIVE_TEXT matches and Base64-encoded secrets/paths/URLs.
 function findSensitiveIssue(rawText) {
   const raw = String(rawText || '');
-  const candidates = [raw];
+  const candidateSet = new Set();
+  const addCandidate = (val) => {
+    if (typeof val === 'string' && val.length > 0 && !candidateSet.has(val)) {
+      candidateSet.add(val);
+    }
+  };
+  addCandidate(raw);
   const decodedRaw = decodeEscapesForScan(raw);
-  if (decodedRaw !== raw) candidates.push(decodedRaw);
+  if (decodedRaw !== raw) addCandidate(decodedRaw);
 
   try {
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object') {
       const stack = [parsed];
-      while (stack.length > 0) {
+      let nodesVisited = 0;
+      while (stack.length > 0 && nodesVisited < MAX_SCAN_NODES) {
         const cur = stack.pop();
+        nodesVisited += 1;
         if (typeof cur === 'string') {
-          candidates.push(cur);
+          addCandidate(cur);
           const dec = decodeEscapesForScan(cur);
-          if (dec !== cur) candidates.push(dec);
+          if (dec !== cur) addCandidate(dec);
         } else if (Array.isArray(cur)) {
-          for (const item of cur) stack.push(item);
+          for (let i = 0; i < cur.length && nodesVisited + stack.length < MAX_SCAN_NODES; i += 1) {
+            stack.push(cur[i]);
+          }
         } else if (cur && typeof cur === 'object') {
           for (const [k, v] of Object.entries(cur)) {
-            candidates.push(k);
+            if (nodesVisited + stack.length >= MAX_SCAN_NODES) break;
+            addCandidate(k);
             const decK = decodeEscapesForScan(k);
-            if (decK !== k) candidates.push(decK);
+            if (decK !== k) addCandidate(decK);
             stack.push(v);
           }
         }
@@ -137,7 +168,7 @@ function findSensitiveIssue(rawText) {
     }
   } catch { /* partial fragment or JSONL */ }
 
-  for (const text of candidates) {
+  for (const text of candidateSet) {
     SENSITIVE_TEXT.lastIndex = 0;
     const m = SENSITIVE_TEXT.exec(text);
     SENSITIVE_TEXT.lastIndex = 0;
@@ -435,10 +466,14 @@ function setGitExclude(root, excluded) {
     const excludeFile = path.join(root, '.git', 'info', 'exclude');
     if (!fs.existsSync(path.dirname(excludeFile))) return;
     let current = '';
-    try { current = fs.readFileSync(excludeFile, 'utf8'); } catch { /* empty */ }
+    try { current = readRegularFileBounded(excludeFile, MAX_LEDGER_BYTES, 'git exclude'); } catch { /* empty */ }
     const lines = current.split('\n').filter((l) => l.trim() !== RAINMAKER_FILE);
     if (excluded) lines.push(RAINMAKER_FILE);
-    fs.writeFileSync(excludeFile, lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n');
+    writeAtomic(excludeFile, lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n', {
+      label: 'git exclude',
+      mode: 0o644,
+      dirMode: 0o755,
+    });
   } catch { /* best-effort */ }
 }
 
@@ -447,13 +482,13 @@ function readLedger(root = process.cwd(), env = process.env) {
   const sharedFile = sharedLedgerFile(root);
   try {
     if (fs.existsSync(localFile)) {
-      const localCfg = sanitizeLedger(JSON.parse(fs.readFileSync(localFile, 'utf8')), env);
+      const localCfg = sanitizeLedger(readPlainJsonObjectBounded(localFile, MAX_LEDGER_BYTES, 'local RainMaker ledger'), env);
       if (localCfg.shared === false) return localCfg;
     }
   } catch { /* fall through */ }
   try {
     if (fs.existsSync(sharedFile)) {
-      return sanitizeLedger(JSON.parse(fs.readFileSync(sharedFile, 'utf8')), env);
+      return sanitizeLedger(readPlainJsonObjectBounded(sharedFile, MAX_LEDGER_BYTES, RAINMAKER_FILE), env);
     }
   } catch { /* fall through */ }
   return null;
@@ -509,7 +544,7 @@ function readInbox(root = process.cwd()) {
   if (!fs.existsSync(fp)) return [];
   const items = [];
   try {
-    const raw = fs.readFileSync(fp, 'utf8');
+    const raw = readRegularFileBounded(fp, MAX_TELEMETRY_BYTES, RAINMAKER_INBOX_FILE);
     for (const line of raw.split('\n')) {
       const t = line.trim();
       if (!t.startsWith('{')) continue;
@@ -585,8 +620,11 @@ function appendInboxProposal(root = process.cwd(), proposal = {}) {
 
   const jsonLine = truncateToUtf8Budget(record, MAX_INBOX_LINE_BYTES);
   const fp = path.join(root, RAINMAKER_INBOX_FILE);
-  fs.mkdirSync(path.dirname(fp), { recursive: true });
-  fs.appendFileSync(fp, jsonLine + '\n', 'utf8');
+  appendLineNoFollow(fp, jsonLine + '\n', {
+    label: RAINMAKER_INBOX_FILE,
+    mode: 0o644,
+    dirMode: 0o755,
+  });
   return record;
 }
 
@@ -717,9 +755,9 @@ function readCrewPeerStores(root = process.cwd()) {
     const fp = path.join(root, relFile);
     if (!fs.existsSync(fp)) continue;
     try {
-      const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) peers[key] = parsed;
-    } catch { /* ignore malformed peer store */ }
+      const parsed = readPlainJsonObjectBounded(fp, MAX_LEDGER_BYTES, relFile);
+      peers[key] = parsed;
+    } catch { /* ignore malformed or symlinked peer store */ }
   }
   const inboxItems = readInbox(root);
   const inboxPending = inboxItems.filter((i) => !i.status || i.status === 'pending' || i.status === 'proposed').length;
@@ -885,15 +923,18 @@ function appendDecisionLog(root = process.cwd(), opts = {}) {
   const line = `${date} | rainmaker | ${call} | ${why} | revert: ${revert}`;
 
   const fp = path.join(root, DECISIONS_FILE);
-  fs.mkdirSync(path.dirname(fp), { recursive: true });
   let prefix = '';
   try {
     if (fs.existsSync(fp)) {
-      const existing = fs.readFileSync(fp, 'utf8');
+      const existing = readRegularFileBounded(fp, MAX_LEDGER_BYTES, DECISIONS_FILE);
       if (existing.length > 0 && !existing.endsWith('\n')) prefix = '\n';
     }
   } catch { /* best-effort */ }
-  fs.appendFileSync(fp, `${prefix}${line}\n`, 'utf8');
+  appendLineNoFollow(fp, `${prefix}${line}\n`, {
+    label: DECISIONS_FILE,
+    mode: 0o644,
+    dirMode: 0o755,
+  });
   return { filePath: fp, line, date, persona: 'rainmaker', call, why, revert };
 }
 
@@ -903,7 +944,7 @@ function readDecisionLogSummary(root = process.cwd()) {
   let total = 0;
   let rainmaker = 0;
   try {
-    for (const raw of fs.readFileSync(fp, 'utf8').split('\n')) {
+    for (const raw of readRegularFileBounded(fp, MAX_LEDGER_BYTES, DECISIONS_FILE).split('\n')) {
       const m = /^\d{4}-\d{2}-\d{2}\s*\|\s*([a-z0-9-]+)\s*\|/i.exec(raw.trim());
       if (!m) continue;
       total++;
@@ -919,9 +960,9 @@ function readLocalRoutingSummary(env = process.env) {
     return { configured: false, localControlPlane: false, workerPreset: 'unset', crossFamilyReview: false };
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
-    const routing = parsed && typeof parsed === 'object' && parsed.routing && typeof parsed.routing === 'object' ? parsed.routing : {};
-    const cp = routing.controlPlane && typeof routing.controlPlane === 'object' ? routing.controlPlane : {};
+    const parsed = readPlainJsonObjectBounded(fp, MAX_LEDGER_BYTES, 'studio-setup.json');
+    const routing = parsed.routing && isPlainObject(parsed.routing) ? parsed.routing : {};
+    const cp = routing.controlPlane && isPlainObject(routing.controlPlane) ? routing.controlPlane : {};
     return {
       configured: true,
       localControlPlane: cp.kind === 'local-llm',
@@ -980,7 +1021,12 @@ function formatCrewSyncEnvelope(opts = {}) {
 // Counts open VIBES TRACE incident records under .ai-audit/incidents/.
 function countVibesIncidents(root = process.cwd()) {
   const dir = path.join(root, '.ai-audit', 'incidents');
-  if (!fs.existsSync(dir)) return 0;
+  try {
+    const dirStat = assertNotSymlinkIfExists(dir, 'incidents dir');
+    if (!dirStat || !dirStat.isDirectory()) return 0;
+  } catch {
+    return 0;
+  }
   const closedStatuses = new Set(['resolved', 'closed', 'dismissed', 'remediated', 'fixed']);
   const isOpenRecord = (obj) => {
     if (!obj || typeof obj !== 'object') return false;
@@ -989,13 +1035,13 @@ function countVibesIncidents(root = process.cwd()) {
   };
   let count = 0;
   try {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).slice(0, MAX_INCIDENT_FILES);
     for (const ent of entries) {
-      if (!ent.isFile() || ent.name.startsWith('.') || ent.name.endsWith('.tmp')) continue;
+      if (!ent.isFile() || ent.isSymbolicLink() || ent.name.startsWith('.') || ent.name.endsWith('.tmp')) continue;
       const fp = path.join(dir, ent.name);
       if (ent.name.endsWith('.jsonl')) {
         try {
-          for (const line of fs.readFileSync(fp, 'utf8').split('\n')) {
+          for (const line of readRegularFileBounded(fp, MAX_TELEMETRY_BYTES, 'incident JSONL').split('\n')) {
             const t = line.trim();
             if (!t.startsWith('{')) continue;
             try {
@@ -1005,7 +1051,7 @@ function countVibesIncidents(root = process.cwd()) {
         } catch { /* ignore */ }
       } else if (ent.name.endsWith('.json')) {
         try {
-          const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+          const parsed = JSON.parse(readRegularFileBounded(fp, MAX_TELEMETRY_BYTES, 'incident JSON'));
           if (Array.isArray(parsed)) {
             for (const item of parsed) {
               if (isOpenRecord(item)) count++;
@@ -1017,7 +1063,10 @@ function countVibesIncidents(root = process.cwd()) {
           count++;
         }
       } else {
-        count++;
+        try {
+          const st = assertNotSymlinkIfExists(fp, 'incident file');
+          if (st && st.isFile()) count++;
+        } catch { /* ignore symlinked entry */ }
       }
     }
   } catch { /* ignore */ }
@@ -1054,7 +1103,7 @@ function computeRoiSummary(root = process.cwd(), env = process.env, preloadedLed
   const annFile = path.join(root, '.ai-audit', 'annotations.jsonl');
   if (fs.existsSync(annFile)) {
     try {
-      for (const line of fs.readFileSync(annFile, 'utf8').split('\n')) {
+      for (const line of readRegularFileBounded(annFile, MAX_TELEMETRY_BYTES, 'VIBES annotations').split('\n')) {
         const t = line.trim();
         if (!t.startsWith('{')) continue;
         try {
@@ -1092,7 +1141,7 @@ function computeRoiSummary(root = process.cwd(), env = process.env, preloadedLed
     const sessFile = path.join(configBase(env), ns, 'telemetry', 'sessions.jsonl');
     if (!fs.existsSync(sessFile)) continue;
     try {
-      for (const line of fs.readFileSync(sessFile, 'utf8').split('\n')) {
+      for (const line of readRegularFileBounded(sessFile, MAX_TELEMETRY_BYTES, 'telemetry sessions').split('\n')) {
         const t = line.trim();
         if (!t.startsWith('{')) continue;
         try {
@@ -1194,16 +1243,14 @@ function syncTelemetryWorkspace(root = process.cwd(), env = process.env, preload
   let store = { schemaVersion: 1, updatedAtIso, workspaces: {} };
   try {
     if (fs.existsSync(metaFile)) {
-      const existing = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
-      if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
-        store = {
-          schemaVersion: 1,
-          updatedAtIso,
-          workspaces: existing.workspaces && typeof existing.workspaces === 'object' && !Array.isArray(existing.workspaces)
-            ? { ...existing.workspaces }
-            : {},
-        };
-      }
+      const existing = readPlainJsonObjectBounded(metaFile, MAX_LEDGER_BYTES, 'workspaces-meta.json');
+      store = {
+        schemaVersion: 1,
+        updatedAtIso,
+        workspaces: existing.workspaces && isPlainObject(existing.workspaces)
+          ? { ...existing.workspaces }
+          : {},
+      };
     }
   } catch { /* fresh store */ }
 

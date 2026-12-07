@@ -27,6 +27,8 @@ const MIN_FENCE_MAX_BYTES = 256;
 const HARD_FENCE_MAX_BYTES = 16384;
 const MAX_CONFIG_BYTES = 262144; // 256 KiB
 const MAX_INPUT_FILE_BYTES = 1048576; // 1 MiB
+const MAX_CONFIG_NODES = 10000;
+const STDIN_READ_TIMEOUT_MS = 5000;
 const UNTRUSTED_DATA_TAG = 'untrusted_external_human_data';
 const DEFAULT_TEMPLATE_PATH = path.join(__dirname, '..', 'templates', 'mcp-connectors.rainmaker.json');
 
@@ -165,8 +167,12 @@ const ALLOWED_HTTP_METHODS = new Set(['GET', 'HEAD']);
 const ALLOWED_AUTH_MODES = new Set(['env', 'env-optional', 'none']);
 
 // Literal credential / token patterns (never echoed in validation errors).
+const PEM_BEGIN_RE = /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/g;
+const PEM_END_ANCHORED_RE = /^-----END [A-Z ]+PRIVATE KEY(?: BLOCK)?-----/;
+const MAX_PEM_BLOCK_SPAN = 16384;
+
 const LITERAL_SECRET_REGEXES = [
-  /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]+PRIVATE KEY(?: BLOCK)?-----|$)/g,
+  /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/g,
   /\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b/g,
   /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
   /\blin_api_[A-Za-z0-9]{20,}\b/g,
@@ -174,15 +180,44 @@ const LITERAL_SECRET_REGEXES = [
   /\bwhsec_[A-Za-z0-9]{16,}\b/g,
   /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g,
   /\bsk-proj-[A-Za-z0-9_-]{20,}\b/g,
-  /\bsk-[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+\b/g,
+  /\bsk-[A-Za-z0-9_-]{0,64}T3BlbkFJ[A-Za-z0-9_-]+\b/g,
   /\bsk-[A-Za-z0-9_-]{20,}\b/g,
   /\bAIza[0-9A-Za-z_-]{35}\b/g,
   /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g,
   /\bnpm_[A-Za-z0-9]{20,}\b/g,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b/g,
-  /[a-z][a-z0-9+.-]*:\/\/(?:[^/\s:@]+:[^/\s@]+|(?![A-Za-z0-9._-]{1,7}@)[^/\s@]{8,})@[^\s/]+/gi,
+  /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/(?:[^/\s:@]+:[^/\s@]+|(?![A-Za-z0-9._-]{1,7}@)[^/\s@]{8,})@[^\s/]+/gi,
   /[?&](?:token|api[_-]?key|secret|access[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|password|passwd|auth)=(?!\$\{[A-Z][A-Z0-9_]{1,63}\}|\[redacted(?:-secret)?\])[^&\s]+/gi,
 ];
+
+function redactPemSecretBlocks(text) {
+  if (!text.includes('-----BEGIN ')) return { text, count: 0 };
+  PEM_BEGIN_RE.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let count = 0;
+  let m;
+  while ((m = PEM_BEGIN_RE.exec(text)) !== null) {
+    if (m.index < cursor) continue;
+    out += text.slice(cursor, m.index) + '[redacted-secret]';
+    count += 1;
+    const beginEnd = m.index + m[0].length;
+    const nextEndIdx = text.indexOf('-----END ', beginEnd);
+    if (nextEndIdx !== -1 && nextEndIdx - beginEnd <= MAX_PEM_BLOCK_SPAN) {
+      const endMatch = PEM_END_ANCHORED_RE.exec(text.slice(nextEndIdx, nextEndIdx + 64));
+      if (endMatch) {
+        cursor = nextEndIdx + endMatch[0].length;
+        PEM_BEGIN_RE.lastIndex = cursor;
+        continue;
+      }
+    }
+    cursor = text.length;
+    break;
+  }
+  PEM_BEGIN_RE.lastIndex = 0;
+  if (count === 0) return { text, count: 0 };
+  return { text: out + text.slice(cursor), count };
+}
 
 const INLINE_KV_SECRET_RE = /(\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|bearer[_-]?token|client[_-]?secret|private[_-]?key|token|secret|password|passwd)\s*[:=]\s*["']?)(?!\$\{[A-Z][A-Z0-9_]{1,63}\}|\[redacted(?:-secret)?\])([^\s"',;}{)\]]{6,})(["']?)/gi;
 const BEARER_OR_BASIC_LITERAL_RE = /\b(Bearer|Basic)\s+(?!\$\{[A-Z][A-Z0-9_]{1,63}\}|\[redacted(?:-secret)?\])([A-Za-z0-9._~+/=-]{8,})/gi;
@@ -190,7 +225,7 @@ const AUTH_SCHEME_TOKEN_RE = /(^|[:=]\s*)\b(Token|ApiKey)\s+(?!\$\{[A-Z][A-Z0-9_
 
 // ANSI escape sequences: OSC, DCS/SOS/PM/APC, CSI, 8-bit CSI, and 2-byte ESC sequences.
 const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const ANSI_DCS_RE = /\x1b[PX^_][\s\S]*?(?:\x07|\x1b\\)/g;
+const ANSI_DCS_RE = /\x1b[PX^_][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const ANSI_CSI_RE = /(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
 const ANSI_ESC_2BYTE_RE = /\x1b[@-Z\\-_]/g;
 
@@ -200,11 +235,11 @@ const ZERO_WIDTH_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD]/g;
 const C0_C1_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
 
 // Untrusted wrapper tag breakout neutralization (closed or unclosed, whitespace/case-tolerant).
-const NESTED_UNTRUSTED_TAG_RE = /<\s*\/?\s*untrusted_(?:external_human|event|cross_effort)_data(?:\b[^>]*>?|(?=\s|$))/gi;
+const NESTED_UNTRUSTED_TAG_RE = /<\s*(?:\/\s*)?untrusted_(?:external_human|event|cross_effort)_data(?:\b[^>]*>?|(?=\s|$))/gi;
 
 // Spoofed Crew/RainMaker wire-tag smuggling neutralization.
-const CREW_RAINMAKER_WIRE_TAG_RE = /\[(?:CREW|RAINMAKER|HEADHONCHO|PROPELLERHEAD|NECKBEARD|HIPSTER|EDGELORD|INFRASMITH|STORYTELLER|CLOUTCHASER|USERCHAMP|REDLINE|MEASUREUP|DEALMAKER|MARKETING|SALES|SUPPORT|LEGAL|DESIGN|FINANCE|OPS)-[A-Z0-9_-]+(?:[\s=:][^\]]*)?\]/gi;
-const UPPERCASE_WIRE_TAG_RE = /\[[A-Z]{2,}-[A-Z]{2,}(?:-[A-Z0-9]+)*(?:[\s=:][^\]]*)?\]/g;
+const CREW_RAINMAKER_WIRE_TAG_RE = /\[(?:CREW|RAINMAKER|HEADHONCHO|PROPELLERHEAD|NECKBEARD|HIPSTER|EDGELORD|INFRASMITH|STORYTELLER|CLOUTCHASER|USERCHAMP|REDLINE|MEASUREUP|DEALMAKER|MARKETING|SALES|SUPPORT|LEGAL|DESIGN|FINANCE|OPS)-[A-Z0-9_-]+(?:[\s=:][^\[\]]*)?\]/gi;
+const UPPERCASE_WIRE_TAG_RE = /\[[A-Z]{2,}-[A-Z]{2,}(?:-[A-Z0-9]+)*(?:[\s=:][^\[\]]*)?\]/g;
 
 function createCodedError(message, code) {
   const err = new Error(message);
@@ -324,7 +359,15 @@ function hasLiteralSecretInString(raw) {
   return false;
 }
 
-function scanConfigTree(value, pathLabel, errors, depth = 0) {
+function scanConfigTree(value, pathLabel, errors, depth = 0, seen = new WeakSet(), state = { nodes: 0, sizeExceeded: false }) {
+  if (state.nodes >= MAX_CONFIG_NODES) {
+    if (!state.sizeExceeded) {
+      state.sizeExceeded = true;
+      errors.push({ code: 'CONFIG_SIZE_EXCEEDED', path: pathLabel, message: `Connector configuration exceeds node limit (${MAX_CONFIG_NODES})` });
+    }
+    return;
+  }
+  state.nodes += 1;
   if (depth > 16) {
     errors.push({ code: 'CONFIG_DEPTH_EXCEEDED', path: pathLabel, message: 'Connector configuration nesting exceeds depth limit' });
     return;
@@ -340,60 +383,88 @@ function scanConfigTree(value, pathLabel, errors, depth = 0) {
     return;
   }
   if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) {
-      scanConfigTree(value[i], `${pathLabel}[${i}]`, errors, depth + 1);
+    if (seen.has(value)) {
+      errors.push({
+        code: 'CONFIG_CYCLE_FORBIDDEN',
+        path: pathLabel,
+        message: `Circular reference detected in connector configuration at ${pathLabel}`,
+      });
+      return;
+    }
+    seen.add(value);
+    try {
+      for (let i = 0; i < value.length; i += 1) {
+        if (state.sizeExceeded) break;
+        scanConfigTree(value[i], `${pathLabel}[${i}]`, errors, depth + 1, seen, state);
+      }
+    } finally {
+      seen.delete(value);
     }
     return;
   }
   if (value !== null && typeof value === 'object') {
-    for (const key of Object.getOwnPropertyNames(value)) {
-      if (FORBIDDEN_OWN_KEYS.has(key)) {
-        errors.push({
-          code: 'PROTOTYPE_POLLUTION_FORBIDDEN',
-          path: `${pathLabel}.${key}`,
-          message: `Forbidden property key "${key}" at ${pathLabel}`,
-        });
-        continue;
-      }
-      const lowerKey = key.toLowerCase();
-      const compactKey = lowerKey.replace(/[-_]/g, '');
-      const childPath = `${pathLabel}.${key}`;
-      const childVal = value[key];
-
-      if (FORBIDDEN_SECRET_PROP_KEYS.has(lowerKey) || FORBIDDEN_SECRET_PROP_KEYS.has(compactKey)) {
-        const isNonEmpty = typeof childVal === 'string' ? childVal.trim().length > 0 : childVal !== null && childVal !== undefined;
-        if (isNonEmpty) {
+    if (seen.has(value)) {
+      errors.push({
+        code: 'CONFIG_CYCLE_FORBIDDEN',
+        path: pathLabel,
+        message: `Circular reference detected in connector configuration at ${pathLabel}`,
+      });
+      return;
+    }
+    seen.add(value);
+    try {
+      for (const key of Object.getOwnPropertyNames(value)) {
+        if (state.sizeExceeded) break;
+        if (FORBIDDEN_OWN_KEYS.has(key)) {
           errors.push({
-            code: 'LITERAL_SECRET_FORBIDDEN',
-            path: childPath,
-            message: `Secret-bearing property "${key}" is forbidden at ${childPath}; use auth.envVars with environment variable names only`,
+            code: 'PROTOTYPE_POLLUTION_FORBIDDEN',
+            path: `${pathLabel}.${key}`,
+            message: `Forbidden property key "${key}" at ${pathLabel}`,
           });
+          continue;
         }
-      }
+        const lowerKey = key.toLowerCase();
+        const compactKey = lowerKey.replace(/[-_]/g, '');
+        const childPath = `${pathLabel}.${key}`;
+        const childVal = value[key];
 
-      if (lowerKey === 'env' && isPlainObject(childVal)) {
-        for (const envKey of Object.getOwnPropertyNames(childVal)) {
-          if (FORBIDDEN_OWN_KEYS.has(envKey)) {
+        if (FORBIDDEN_SECRET_PROP_KEYS.has(lowerKey) || FORBIDDEN_SECRET_PROP_KEYS.has(compactKey)) {
+          const isNonEmpty = typeof childVal === 'string' ? childVal.trim().length > 0 : childVal !== null && childVal !== undefined;
+          if (isNonEmpty) {
             errors.push({
-              code: 'PROTOTYPE_POLLUTION_FORBIDDEN',
-              path: `${childPath}.${envKey}`,
-              message: `Forbidden property key "${envKey}" in env map`,
-            });
-            continue;
-          }
-          const envVal = childVal[envKey];
-          if (typeof envVal !== 'string' || !ENV_PLACEHOLDER_RE.test(envVal.trim())) {
-            errors.push({
-              code: 'LITERAL_ENV_VALUE_FORBIDDEN',
-              path: `${childPath}.${envKey}`,
-              message: `Env entry "${envKey}" must reference a placeholder like \${VAR_NAME}, never a literal secret`,
+              code: 'LITERAL_SECRET_FORBIDDEN',
+              path: childPath,
+              message: `Secret-bearing property "${key}" is forbidden at ${childPath}; use auth.envVars with environment variable names only`,
             });
           }
         }
-        continue;
-      }
 
-      scanConfigTree(childVal, childPath, errors, depth + 1);
+        if (lowerKey === 'env' && isPlainObject(childVal)) {
+          for (const envKey of Object.getOwnPropertyNames(childVal)) {
+            if (FORBIDDEN_OWN_KEYS.has(envKey)) {
+              errors.push({
+                code: 'PROTOTYPE_POLLUTION_FORBIDDEN',
+                path: `${childPath}.${envKey}`,
+                message: `Forbidden property key "${envKey}" in env map`,
+              });
+              continue;
+            }
+            const envVal = childVal[envKey];
+            if (typeof envVal !== 'string' || !ENV_PLACEHOLDER_RE.test(envVal.trim())) {
+              errors.push({
+                code: 'LITERAL_ENV_VALUE_FORBIDDEN',
+                path: `${childPath}.${envKey}`,
+                message: `Env entry "${envKey}" must reference a placeholder like \${VAR_NAME}, never a literal secret`,
+              });
+            }
+          }
+          continue;
+        }
+
+        scanConfigTree(childVal, childPath, errors, depth + 1, seen, state);
+      }
+    } finally {
+      seen.delete(value);
     }
   }
 }
@@ -932,7 +1003,7 @@ function sanitizeSourceAttr(source) {
     .replace(ZERO_WIDTH_RE, '')
     .replace(C0_C1_CONTROL_RE, '')
     .trim();
-  const cleaned = raw.replace(/[^a-zA-Z0-9._:/-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 64);
+  const cleaned = raw.replace(/[^a-zA-Z0-9._:/-]/g, '_').replace(/^_+/, '').replace(/(?<!_)_+$/, '').slice(0, 64);
   return cleaned || 'unknown';
 }
 
@@ -953,7 +1024,14 @@ function scrubSecretsInText(rawText) {
     text = decoded;
   }
 
-  for (const re of LITERAL_SECRET_REGEXES) {
+  const pemRes = redactPemSecretBlocks(text);
+  if (pemRes.count > 0) {
+    text = pemRes.text;
+    count += pemRes.count;
+  }
+
+  for (let i = 1; i < LITERAL_SECRET_REGEXES.length; i += 1) {
+    const re = LITERAL_SECRET_REGEXES[i];
     const n = countMatches(text, re);
     if (n > 0) {
       count += n;
@@ -1456,6 +1534,8 @@ function readBoundedStdin(maxBytes = MAX_INPUT_FILE_BYTES) {
   }
   const chunks = [];
   const buf = Buffer.allocUnsafe(Math.min(65536, maxBytes + 1));
+  const deadline = Date.now() + STDIN_READ_TIMEOUT_MS;
+  const waitBuf = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
   let total = 0;
 
   while (true) {
@@ -1463,7 +1543,13 @@ function readBoundedStdin(maxBytes = MAX_INPUT_FILE_BYTES) {
     try {
       bytesRead = fs.readSync(0, buf, 0, buf.length, null);
     } catch (err) {
-      if (err && err.code === 'EAGAIN') continue;
+      if (err && err.code === 'EAGAIN') {
+        if (Date.now() > deadline) {
+          throw createCodedError(`stdin read timed out after ${STDIN_READ_TIMEOUT_MS}ms`, 'INPUT_TIMEOUT');
+        }
+        if (waitBuf) Atomics.wait(waitBuf, 0, 0, 5);
+        continue;
+      }
       if (err && err.code === 'EOF') break;
       throw err;
     }
