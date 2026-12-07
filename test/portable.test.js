@@ -117,7 +117,9 @@ test('target repository layout matches SPEC.md', () => {
     'scripts/install-all.js',
     'test/memory.test.js',
     'favicon.ico',
+    'assets/favicon.ico',
     'assets/hero.png',
+    'assets/hero-dark.png',
     'assets/logo.png',
     'assets/logo-dark.png',
     'assets/valentina.png',
@@ -126,12 +128,28 @@ test('target repository layout matches SPEC.md', () => {
     'assets/valentino-dark.png',
     'assets/badge.svg',
     'assets/badge.png',
+    'assets/badge-dark.svg',
+    'assets/badge-dark.png',
     'assets/badge-valentino.svg',
     'assets/badge-valentino.png',
+    'assets/badge-valentino-dark.svg',
+    'assets/badge-valentino-dark.png',
+    'assets/badge-valentina.svg',
+    'assets/badge-valentina.png',
+    'assets/badge-valentina-dark.svg',
+    'assets/badge-valentina-dark.png',
     'assets/seal.svg',
     'assets/seal.png',
+    'assets/seal-dark.svg',
+    'assets/seal-dark.png',
     'assets/seal-valentino.svg',
     'assets/seal-valentino.png',
+    'assets/seal-valentino-dark.svg',
+    'assets/seal-valentino-dark.png',
+    'assets/seal-valentina.svg',
+    'assets/seal-valentina.png',
+    'assets/seal-valentina-dark.svg',
+    'assets/seal-valentina-dark.png',
     'assets/icons/apple-touch-icon.png',
     'assets/icons/favicon-16x16.png',
     'assets/icons/favicon-32x32.png',
@@ -140,6 +158,10 @@ test('target repository layout matches SPEC.md', () => {
     'assets/icons/icon-512.png',
     'assets/icons/icon-1024.png',
     'assets/icons/rainmaker.icns',
+    'assets/icons/valentino-icon-512.png',
+    'assets/icons/valentino-favicon.ico',
+    'assets/icons/valentina-icon-512.png',
+    'assets/icons/valentina-favicon.ico',
   ]) {
     assert.strictEqual(fs.existsSync(p(required)), true, `${required} must exist`);
   }
@@ -450,4 +472,30 @@ test('zero retired automation branding anywhere in tracked files', () => {
       `${rel} must not contain retired two-word automation branding (use Crew Spark)`
     );
   }
+});
+
+test('Value Valentino is the default persona and default hero/logo/badge/seal/icon identity', () => {
+  const { DEFAULT_PERSONA, PERSONAS } = require('../hooks/lib');
+  assert.strictEqual(DEFAULT_PERSONA, 'valentino');
+  assert.deepStrictEqual(PERSONAS, ['valentino', 'valentina']);
+  assert.strictEqual(readJson('.rainmaker.json').persona, 'valentino');
+
+  const bytesEqual = (a, b) => fs.readFileSync(p(a)).equals(fs.readFileSync(p(b)));
+
+  assert.ok(bytesEqual('assets/logo.png', 'assets/valentino.png'), 'assets/logo.png must match assets/valentino.png');
+  assert.ok(bytesEqual('assets/hero.png', 'assets/valentino.png'), 'assets/hero.png must match assets/valentino.png');
+  assert.ok(bytesEqual('assets/logo-dark.png', 'assets/valentino-dark.png'), 'assets/logo-dark.png must match assets/valentino-dark.png');
+  assert.ok(bytesEqual('assets/hero-dark.png', 'assets/valentino-dark.png'), 'assets/hero-dark.png must match assets/valentino-dark.png');
+
+  assert.ok(bytesEqual('assets/badge.png', 'assets/badge-valentino.png'), 'assets/badge.png must match assets/badge-valentino.png');
+  assert.ok(bytesEqual('assets/badge-dark.png', 'assets/badge-valentino-dark.png'), 'assets/badge-dark.png must match assets/badge-valentino-dark.png');
+  assert.strictEqual(bytesEqual('assets/badge.png', 'assets/badge-valentina.png'), false, 'default badge.png must differ from alter-ego badge-valentina.png');
+
+  assert.ok(bytesEqual('assets/seal.png', 'assets/seal-valentino.png'), 'assets/seal.png must match assets/seal-valentino.png');
+  assert.ok(bytesEqual('assets/seal-dark.png', 'assets/seal-valentino-dark.png'), 'assets/seal-dark.png must match assets/seal-valentino-dark.png');
+  assert.strictEqual(bytesEqual('assets/seal.png', 'assets/seal-valentina.png'), false, 'default seal.png must differ from alter-ego seal-valentina.png');
+
+  assert.ok(bytesEqual('favicon.ico', 'assets/favicon.ico'), 'favicon.ico must match assets/favicon.ico');
+  assert.ok(bytesEqual('favicon.ico', 'assets/icons/valentino-favicon.ico'), 'favicon.ico must match assets/icons/valentino-favicon.ico');
+  assert.strictEqual(bytesEqual('favicon.ico', 'assets/icons/valentina-favicon.ico'), false, 'default favicon.ico must differ from alter-ego valentina-favicon.ico');
 });

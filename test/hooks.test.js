@@ -228,6 +228,8 @@ test('interactive commands: level, persona valentino|valentina, outcome, cutline
   assert.strictEqual(parseCommand('/val paranoid'), 'paranoid');
   assert.strictEqual(parseCommand('/rainmaker ultra'), 'paranoid');
   assert.strictEqual(parseCommand('stop rainmaker'), 'off');
+  assert.deepStrictEqual(parseCommand('/rainmaker persona valentino'), { action: 'persona', value: 'valentino' });
+  assert.deepStrictEqual(parseCommand('/valentino'), { action: 'persona', value: 'valentino' });
   assert.deepStrictEqual(parseCommand('/rainmaker persona valentina'), { action: 'persona', value: 'valentina' });
   assert.deepStrictEqual(parseCommand('/valentina'), { action: 'persona', value: 'valentina' });
   assert.deepStrictEqual(parseCommand('/rainmaker-triage'), { action: 'triage' });
@@ -365,7 +367,7 @@ test('Pi/Oh My Pi extension, OpenCode/Kilo adapter, and multi-harness installer 
       setStatus(_k, v) { statusVal = v; },
     },
   });
-  assert.match(statusVal, /rainmaker\(valentina\):/);
+  assert.match(statusVal, /rainmaker\(valentino\):/);
 
   const ocMod = await import('../.opencode/plugins/rainmaker.mjs');
   assert.strictEqual(ocMod.default.id, 'rainmaker');
@@ -614,23 +616,24 @@ test('13-persona ledger interop: sanitizeBacklogItem, formatCrewContext (includi
   const cleanEnv = { ...process.env, XDG_CONFIG_HOME: cfgHome, RAINMAKER_STATE_DIR: tmpDir() };
   delete cleanEnv.RAINMAKER_PERSONA;
 
-  assert.strictEqual(sanitizeLedger({}, cleanEnv).persona, 'valentina');
-  assert.strictEqual(sanitizeLedger({}, { ...cleanEnv, RAINMAKER_PERSONA: 'valentino' }).persona, 'valentino');
+  assert.strictEqual(sanitizeLedger({}, cleanEnv).persona, 'valentino');
+  assert.strictEqual(sanitizeLedger({}, { ...cleanEnv, RAINMAKER_PERSONA: 'valentina' }).persona, 'valentina');
   assert.strictEqual(sanitizeLedger({ persona: 'val' }, cleanEnv).persona, 'valentino');
+  assert.strictEqual(sanitizeLedger({ persona: 'valentina' }, cleanEnv).persona, 'valentina');
 
-  const written = writeLedger(defDir, { activeOutcome: 'Verify valentina default' }, cleanEnv);
-  assert.strictEqual(written.persona, 'valentina');
+  const written = writeLedger(defDir, { activeOutcome: 'Verify valentino default' }, cleanEnv);
+  assert.strictEqual(written.persona, 'valentino');
 
   const triageDir = tmpDir();
   appendInboxProposal(triageDir, { id: 'el-99', from: 'edgelord', kind: 'redteam-breach', summary: 'Auth bypass test' });
   const triaged = triageInbox(triageDir, { persist: true, env: cleanEnv });
-  assert.strictEqual(triaged.ledger.persona, 'valentina');
+  assert.strictEqual(triaged.ledger.persona, 'valentino');
 
   const promptDir = tmpDir();
-  assert.match(handleSubcommand({ action: 'persona', value: '' }, promptDir, cleanEnv), /Value-Based Valentina/);
-  assert.match(handleSubcommand({ action: 'persona', value: '' }, promptDir, { ...cleanEnv, RAINMAKER_PERSONA: 'valentino' }), /Value-Based Valentino/);
+  assert.match(handleSubcommand({ action: 'persona', value: '' }, promptDir, cleanEnv), /Value-Based Valentino/);
+  assert.match(handleSubcommand({ action: 'persona', value: '' }, promptDir, { ...cleanEnv, RAINMAKER_PERSONA: 'valentina' }), /Value-Based Valentina/);
   const promptMainOut = run('prompt.js', { session_id: 'DEF-P1', cwd: promptDir, prompt: '/rainmaker full' }, cleanEnv).hookSpecificOutput.additionalContext;
-  assert.match(promptMainOut, /Value-Based Valentina/);
+  assert.match(promptMainOut, /Value-Based Valentino/);
 });
 
 test('multi-harness installer coexistence: Claude known_marketplaces + extraKnownMarketplaces, Codex config.toml, Grok mergeGrokEnabledPluginsToml', () => {

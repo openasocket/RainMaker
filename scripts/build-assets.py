@@ -452,50 +452,66 @@ def main():
     args = parser.parse_args()
 
     _require_pillow()
-    c_sticker = Image.open(ASSETS / "valentina-dark.png").convert("RGBA")
-    a_sticker = Image.open(ASSETS / "valentino-dark.png").convert("RGBA")
+    # Sync default hero/logo assets to Value Valentino (primary persona)
+    shutil.copy2(ASSETS / "valentino.png", ASSETS / "logo.png")
+    shutil.copy2(ASSETS / "valentino.png", ASSETS / "hero.png")
+    shutil.copy2(ASSETS / "valentino-dark.png", ASSETS / "logo-dark.png")
+    shutil.copy2(ASSETS / "valentino-dark.png", ASSETS / "hero-dark.png")
+
+    valentino_sticker = Image.open(ASSETS / "valentino-dark.png").convert("RGBA")
+    valentina_sticker = Image.open(ASSETS / "valentina-dark.png").convert("RGBA")
 
     svg_title = "RainMaker Verified — Focused Scope · High Impact · Measured ROI"
     svg_aria = "RainMaker Verified: Focused Scope, High Impact, Measured ROI"
 
-    # Valentina Badges
-    badge_c = build_badge_png(c_sticker, palette_id=args.palette)
-    badge_c.save(ASSETS / "badge.png")
-    badge_c.save(ASSETS / "badge-dark.png")
-    (ASSETS / "badge.svg").write_text(wrap_svg_with_png(badge_c, 456, 28, svg_title, svg_aria), encoding="utf-8")
-    (ASSETS / "badge-dark.svg").write_text(wrap_svg_with_png(badge_c, 456, 28, svg_title, svg_aria), encoding="utf-8")
+    # Valentino Badges (Default + Explicit)
+    badge_valentino = build_badge_png(valentino_sticker, palette_id=args.palette)
+    for badge_name in ("badge", "badge-dark", "badge-valentino", "badge-valentino-dark"):
+        badge_valentino.save(ASSETS / f"{badge_name}.png")
+        (ASSETS / f"{badge_name}.svg").write_text(
+            wrap_svg_with_png(badge_valentino, 456, 28, svg_title, svg_aria),
+            encoding="utf-8",
+        )
 
-    # Valentino Badges
-    badge_a = build_badge_png(a_sticker, palette_id=args.palette)
-    badge_a.save(ASSETS / "badge-valentino.png")
-    badge_a.save(ASSETS / "badge-valentino-dark.png")
-    (ASSETS / "badge-valentino.svg").write_text(wrap_svg_with_png(badge_a, 456, 28, svg_title, svg_aria), encoding="utf-8")
-    (ASSETS / "badge-valentino-dark.svg").write_text(wrap_svg_with_png(badge_a, 456, 28, svg_title, svg_aria), encoding="utf-8")
+    # Valentina Badges (Alter-Ego)
+    badge_valentina = build_badge_png(valentina_sticker, palette_id=args.palette)
+    for badge_name in ("badge-valentina", "badge-valentina-dark"):
+        badge_valentina.save(ASSETS / f"{badge_name}.png")
+        (ASSETS / f"{badge_name}.svg").write_text(
+            wrap_svg_with_png(badge_valentina, 456, 28, svg_title, svg_aria),
+            encoding="utf-8",
+        )
 
-    # Valentina Seals
-    seal_c = build_seal_png(c_sticker, palette_id=args.palette)
-    seal_c.save(ASSETS / "seal.png")
-    seal_c.save(ASSETS / "seal-dark.png")
-    (ASSETS / "seal.svg").write_text(wrap_svg_with_png(seal_c, 380, 182, svg_title, svg_aria), encoding="utf-8")
-    (ASSETS / "seal-dark.svg").write_text(wrap_svg_with_png(seal_c, 380, 182, svg_title, svg_aria), encoding="utf-8")
+    # Valentino Seals (Default + Explicit)
+    seal_valentino = build_seal_png(valentino_sticker, palette_id=args.palette)
+    for seal_name in ("seal", "seal-dark", "seal-valentino", "seal-valentino-dark"):
+        seal_valentino.save(ASSETS / f"{seal_name}.png")
+        (ASSETS / f"{seal_name}.svg").write_text(
+            wrap_svg_with_png(seal_valentino, 380, 182, svg_title, svg_aria),
+            encoding="utf-8",
+        )
 
-    # Valentino Seals
-    seal_a = build_seal_png(a_sticker, palette_id=args.palette)
-    seal_a.save(ASSETS / "seal-valentino.png")
-    seal_a.save(ASSETS / "seal-valentino-dark.png")
-    (ASSETS / "seal-valentino.svg").write_text(wrap_svg_with_png(seal_a, 380, 182, svg_title, svg_aria), encoding="utf-8")
-    (ASSETS / "seal-valentino-dark.svg").write_text(wrap_svg_with_png(seal_a, 380, 182, svg_title, svg_aria), encoding="utf-8")
+    # Valentina Seals (Alter-Ego)
+    seal_valentina = build_seal_png(valentina_sticker, palette_id=args.palette)
+    for seal_name in ("seal-valentina", "seal-valentina-dark"):
+        seal_valentina.save(ASSETS / f"{seal_name}.png")
+        (ASSETS / f"{seal_name}.svg").write_text(
+            wrap_svg_with_png(seal_valentina, 380, 182, svg_title, svg_aria),
+            encoding="utf-8",
+        )
 
-    # App Icons & Favicons in the same palette
-    master_c = build_app_icon(c_sticker, palette_id=args.palette, size=1024)
-    export_icon_suite(master_c, ICONS_DIR, ROOT / "favicon.ico")
+    # App Icons & Favicons in the same palette (Valentino default, Valentina alter-ego)
+    master_valentino = build_app_icon(valentino_sticker, palette_id=args.palette, size=1024)
+    export_icon_suite(master_valentino, ICONS_DIR, ROOT / "favicon.ico")
+    master_valentino.resize((512, 512), Image.Resampling.LANCZOS).save(ICONS_DIR / "valentino-icon-512.png")
+    master_valentino.save(ICONS_DIR / "valentino-favicon.ico", format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])
 
-    master_a = build_app_icon(a_sticker, palette_id=args.palette, size=1024)
-    master_a.resize((512, 512), Image.Resampling.LANCZOS).save(ICONS_DIR / "valentino-icon-512.png")
-    master_a.save(ICONS_DIR / "valentino-favicon.ico", format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])
+    master_valentina = build_app_icon(valentina_sticker, palette_id=args.palette, size=1024)
+    master_valentina.resize((512, 512), Image.Resampling.LANCZOS).save(ICONS_DIR / "valentina-icon-512.png")
+    master_valentina.save(ICONS_DIR / "valentina-favicon.ico", format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])
 
     if args.preview_sheet:
-        sheet = build_palette_preview_sheet(c_sticker)
+        sheet = build_palette_preview_sheet(valentino_sticker)
         sheet.save(ASSETS / "palette-options-preview.png")
 
     print(f"Built RainMaker assets with Palette {args.palette}: {PALETTES[args.palette]['name']}")

@@ -30,8 +30,8 @@ const {
 
 const LEVELS = ['lite', 'full', 'paranoid'];
 const DEFAULT_LEVEL = 'full';
-const PERSONAS = ['valentina', 'valentino'];
-const DEFAULT_PERSONA = 'valentina';
+const PERSONAS = ['valentino', 'valentina'];
+const DEFAULT_PERSONA = 'valentino';
 
 function normalizeLevel(value) {
   const v = String(value || '').trim().toLowerCase();

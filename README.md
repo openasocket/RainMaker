@@ -1,11 +1,11 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
-    <img src="assets/logo.png" width="220" alt="RainMaker — Value Val (Value-Based Valentina / Valentino), the VP of Product and Value Gatekeeper who kills engineering theater before line one">
+    <img src="assets/logo.png" width="220" alt="RainMaker — Value Val (Value-Based Valentino / Valentina), the VP of Product and Value Gatekeeper who kills engineering theater before line one">
   </picture>
 </p>
 
-<h1 align="center">RainMaker — Value Val (Value-Based Valentina / Valentino)</h1>
+<h1 align="center">RainMaker — Value Val (Value-Based Valentino / Valentina)</h1>
 
 <p align="center">
   <em>Cuts 80% of speculative scope before line one, promotes trust-boundary breaches straight to <code>P0-MUST-FIX</code>, locks the <code>.rainmaker.json</code> cutline, and demands verified proof before marking anything delivered.</em>
@@ -35,14 +35,14 @@
   <sub>Built for real user outcomes, not engineering theater — the Product Management, Market Intelligence, Scope Cutline, and Backlog Gatekeeper persona of the <a href="https://thecrewis.here/rainmaker"><strong>13-Persona Crew Universe</strong></a> across <strong>9 AI coding harnesses</strong>.</sub>
 </p>
 
-| Default Persona: **Value-Based Valentina** (`/rainmaker persona valentina`) | Companion Persona: **Value-Based Valentino** (`/rainmaker persona valentino`) |
+| Default Persona: **Value-Based Valentino** (`/rainmaker persona valentino`) | Companion Persona: **Value-Based Valentina** (`/rainmaker persona valentina`) |
 | :---: | :---: |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/valentina-dark.png"><img src="assets/valentina.png" width="200" alt="Value-Based Valentina"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/valentino-dark.png"><img src="assets/valentino.png" width="200" alt="Value-Based Valentino"></picture> |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png"><img src="assets/badge.png" width="410" alt="Valentina Badge"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/badge-valentino-dark.png"><img src="assets/badge-valentino.png" width="410" alt="Valentino Badge"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/valentino-dark.png"><img src="assets/valentino.png" width="200" alt="Value-Based Valentino"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/valentina-dark.png"><img src="assets/valentina.png" width="200" alt="Value-Based Valentina"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png"><img src="assets/badge.png" width="410" alt="Valentino Badge"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/badge-valentina-dark.png"><img src="assets/badge-valentina.png" width="410" alt="Valentina Badge"></picture> |
 
 ---
 
-You bring **Value Val** (**Value-Based Valentina** $\leftrightarrow$ **Value-Based Valentino**) a sprawling feature request; RainMaker asks who feels the pain and how many seconds until they feel the value, scores `ValueScore` against existing trust boundaries in `.neckbeard.json`, draws an explicit `cutline` in `.rainmaker.json` eliminating 80% of the ceremony, promotes active `Safe`-gate breaches in `.rainmaker-inbox.jsonl` straight to `P0-MUST-FIX`, and emits a canonical `[RAINMAKER-TASK]` wire assignment envelope for `PropellerHead`, `NeckBeard`, `Hipster`, and `EdgeLord`.
+You bring **Value Val** (**Value-Based Valentino** $\leftrightarrow$ **Value-Based Valentina**) a sprawling feature request; RainMaker asks who feels the pain and how many seconds until they feel the value, scores `ValueScore` against existing trust boundaries in `.neckbeard.json`, draws an explicit `cutline` in `.rainmaker.json` eliminating 80% of the ceremony, promotes active `Safe`-gate breaches in `.rainmaker-inbox.jsonl` straight to `P0-MUST-FIX`, and emits a canonical `[RAINMAKER-TASK]` wire assignment envelope for `PropellerHead`, `NeckBeard`, `Hipster`, and `EdgeLord`.
 
 **RainMaker** puts **Value Val** inside your AI coding harness as your VP of Product, Market Strategist, Scope Cutline Enforcer, and Single-Owner Backlog Gatekeeper.
 
@@ -117,7 +117,7 @@ All **6 shipped skills** declare `disable-model-invocation: true` in their front
 
 ### Interactive `/rainmaker` & `/crew` Commands
 
-Aliases: `/rainmaker`, `/val`, `$rainmaker`, `@rainmaker`, `/valentina`, `/valentino` (plus standalone branch skills `/rainmaker-market`, `/rainmaker-triage`, `/rainmaker-spec`, `/rainmaker-roi`, `/rainmaker-memory`).
+Aliases: `/rainmaker`, `/val`, `$rainmaker`, `@rainmaker`, `/valentino`, `/valentina` (plus standalone branch skills `/rainmaker-market`, `/rainmaker-triage`, `/rainmaker-spec`, `/rainmaker-roi`, `/rainmaker-memory`).
 
 - **Activation & Modes:**
   - `/rainmaker <prompt>` or `/rainmaker [lite|full|paranoid|ultra] <prompt>` — **One-shot** single-turn activation; applies RainMaker's ruleset and guard to that turn only, then returns to standby.
@@ -125,7 +125,7 @@ Aliases: `/rainmaker`, `/val`, `$rainmaker`, `@rainmaker`, `/valentina`, `/valen
   - `/rainmaker [lite|full|paranoid|ultra|off]` — Switch scrutiny level for the active session.
   - `/crew on [level]` / `/crew off` (also `stop crew`, `crew off`, `crew on`) / `/crew status` — Enable or disable the entire installed Crew Universe ensemble (relevance-gated lazy hydration per turn).
 - **Persona, Ledger & Workflow:**
-  - `/rainmaker persona [valentina|valentino]` (or `/valentina`, `/valentino`) — Switch between **Value-Based Valentina** (default) and **Value-Based Valentino**.
+  - `/rainmaker persona [valentino|valentina]` (or `/valentino`, `/valentina`) — Switch between **Value-Based Valentino** (default) and **Value-Based Valentina**.
   - `/rainmaker outcome [text]` — View or set `activeOutcome` in `.rainmaker.json`.
   - `/rainmaker northstar [text]` — View or set `northStar` in `.rainmaker.json`.
   - `/rainmaker cutline [item1; item2]` — View or append explicit `Do NOT Build` cutline items in `.rainmaker.json`.
@@ -149,7 +149,7 @@ Aliases: `/rainmaker`, `/val`, `$rainmaker`, `@rainmaker`, `/valentina`, `/valen
 
 In multi-agent runs (such as **Claude Agent Teams**, **Maestro Playbooks**, or parallel git worktrees), write races on shared state files corrupt context. RainMaker uses the **Single-Owner Ledger + Lock-Free Shared Inbox** pattern defined in [`CREW_PROTOCOL.md`](CREW_PROTOCOL.md):
 
-- **`.rainmaker.json` (Sole Owner: `RainMaker` / Value Val):** Stores `shared`, `persona` (`"valentina"` or `"valentino"`), `northStar`, `activeOutcome`, `targetSegment`, `cutline` (what must NOT be built), `budgetCapUsd`, `approvedBacklog`, and `valueLearnings`. When `RAINMAKER_ROLE=worker` is set (or `CREW_PERSONA_ID`/`CREW_ACTIVE_PERSONA` identifies another Crew persona), [`hooks/guard.js`](hooks/guard.js) blocks direct edits to `.rainmaker.json` and directs workers to `.rainmaker-inbox.jsonl`.
+- **`.rainmaker.json` (Sole Owner: `RainMaker` / Value Val):** Stores `shared`, `persona` (`"valentino"` or `"valentina"`), `northStar`, `activeOutcome`, `targetSegment`, `cutline` (what must NOT be built), `budgetCapUsd`, `approvedBacklog`, and `valueLearnings`. When `RAINMAKER_ROLE=worker` is set (or `CREW_PERSONA_ID`/`CREW_ACTIVE_PERSONA` identifies another Crew persona), [`hooks/guard.js`](hooks/guard.js) blocks direct edits to `.rainmaker.json` and directs workers to `.rainmaker-inbox.jsonl`.
 - **`.rainmaker-inbox.jsonl` (Append: Any Crew Agent/Subagent · Drain/Gatekeep: `RainMaker` Only):** Lock-free JSONL queue where `PropellerHead`, `NeckBeard`, `Hipster`, `EdgeLord`, and subagents deposit newly discovered findings, variant clusters, UX friction, and red-team breaches.
 
 ### What Sharing Means (Enabled by Default) & How to Toggle It
@@ -176,13 +176,13 @@ RainMaker (**`Value Val`**) works standalone or as the Product & Backlog Gatekee
 
 ### Founding 5 Core Build Squad
 
-| Persona | Character (Feminine $\leftrightarrow$ Masculine) | Role & 3 Gates | CLI / Subagent | Single-Owner Store |
+| Persona | Character (Masculine $\leftrightarrow$ Feminine) | Role & 3 Gates | CLI / Subagent | Single-Owner Store |
 |---|---|---|---|---|
-| **`RainMaker`** | **`Value Val`** (*Valentina $\leftrightarrow$ Valentino*) | Product, Market Analysis, Scope Cutline & Value Gatekeeper (`Valuable · Cut-to-Bone · Measured`) | `/rainmaker` · `/val` · `@rainmaker` | [`.rainmaker.json`](.rainmaker.json) + `.rainmaker-inbox.jsonl` *(shared intake)* |
-| **`PropellerHead`** | **`Decomp Danny`** (*Dani $\leftrightarrow$ Danny*) | Forward Feature/System DAG Decomposition, Pre-Mortems & Reverse IR / Post-Mortems (`Atomic · Root-Proven · Immunized`) | `/propellerhead` · `/danny` · `/decomp` · `@propellerhead` | `.propellerhead.json` |
-| **`NeckBeard`** | **`Ashy Larry`** (*Lari $\leftrightarrow$ Larry*) | Principal Systems, Security & Scale Engineer (`Safe · Fast@Load · Done`) | `/neckbeard` · `/larry` · `/lari` · `@neckbeard` | `.neckbeard.json` |
-| **`Hipster`** | **`Slick Sammy`** (*Samantha $\leftrightarrow$ Samuel*) | UX/DX Craft, Visual Hierarchy, CLI Ergonomics & Live-Glass E2E Verifier (`Obvious · Polished · Live-Verified`) | `/hipster` · `/sammy` · `@hipster` | `.hipster.json` |
-| **`EdgeLord`** | **`Ruckus Ronnie`** (*Ronica $\leftrightarrow$ Ruckus Ron*) | Adversarial Red-Team, Hostile Fuzzing, Concurrency Chaos & Boundary Breaker (`Broken-or-Bulletproof · No-Happy-Path-Mocks · Logged-to-Inbox`) | `/edgelord` · `/ruckus` · `@edgelord` | `.edgelord.json` |
+| **`RainMaker`** | **`Value Val`** (*Valentino $\leftrightarrow$ Valentina*) | Product, Market Analysis, Scope Cutline & Value Gatekeeper (`Valuable · Cut-to-Bone · Measured`) | `/rainmaker` · `/val` · `@rainmaker` | [`.rainmaker.json`](.rainmaker.json) + `.rainmaker-inbox.jsonl` *(shared intake)* |
+| **`PropellerHead`** | **`Decomp Danny`** (*Danny $\leftrightarrow$ Dani*) | Forward Feature/System DAG Decomposition, Pre-Mortems & Reverse IR / Post-Mortems (`Atomic · Root-Proven · Immunized`) | `/propellerhead` · `/danny` · `/decomp` · `@propellerhead` | `.propellerhead.json` |
+| **`NeckBeard`** | **`Ashy Larry`** (*Larry $\leftrightarrow$ Lari*) | Principal Systems, Security & Scale Engineer (`Safe · Fast@Load · Done`) | `/neckbeard` · `/larry` · `/lari` · `@neckbeard` | `.neckbeard.json` |
+| **`Hipster`** | **`Slick Sammy`** (*Samuel $\leftrightarrow$ Samantha*) | UX/DX Craft, Visual Hierarchy, CLI Ergonomics & Live-Glass E2E Verifier (`Obvious · Polished · Live-Verified`) | `/hipster` · `/sammy` · `@hipster` | `.hipster.json` |
+| **`EdgeLord`** | **`Ruckus Ronnie`** (*Ruckus Ron $\leftrightarrow$ Ronica*) | Adversarial Red-Team, Hostile Fuzzing, Concurrency Chaos & Boundary Breaker (`Broken-or-Bulletproof · No-Happy-Path-Mocks · Logged-to-Inbox`) | `/edgelord` · `/ruckus` · `@edgelord` | `.edgelord.json` |
 
 ### Governance, Ship & Run, Growth & Dynamic Drop-In Personas
 
@@ -233,7 +233,7 @@ RainMaker is the **upfront value, scope focus, and unit-economics governance lay
 | **Grok CLI (`grok`)** | Loads [`.grok-plugin/marketplace.json`](.grok-plugin/marketplace.json), enables `"rainmaker"` under `[plugins].enabled` in `~/.grok/config.toml`, and syncs `~/.grok/installed-plugins/` + `registry.json`. |
 | **Antigravity CLI (`agy`)** | Loads [`plugin.json`](plugin.json) and defaults to **`1x` skills-first mode** (`--antigravity-mode=skills`, implemented in [`scripts/antigravity-mode.js`](scripts/antigravity-mode.js)): moves `agents/` to `agents.disabled/`, strips `"agents"` from installed manifests (`plugin.json` and `.cursor-plugin/plugin.json`), and writes the fenced `1x` rule into `~/.gemini/GEMINI.md` (reversible anytime with `--antigravity-mode=agents` or `CREW_ANTIGRAVITY_MODE=agents`). |
 | **Gemini CLI** | Loads [`gemini-extension.json`](gemini-extension.json), setting `contextFileName` to [`AGENTS.md`](AGENTS.md) and discovering `skills/`. |
-| **Pi (`pi`) & Oh My Pi (`omp`)** | Loads [`pi-extension/index.js`](pi-extension/index.js) via `"pi"` in [`package.json`](package.json) for a live TUI status bar (`● 🎯 rainmaker(valentina): FULL`), turn-by-turn rule/ledger/memory injection, and `/rainmaker`, `/val`, and `/rainmaker-*` commands. |
+| **Pi (`pi`) & Oh My Pi (`omp`)** | Loads [`pi-extension/index.js`](pi-extension/index.js) via `"pi"` in [`package.json`](package.json) for a live TUI status bar (`● 🎯 rainmaker(valentino): FULL`), turn-by-turn rule/ledger/memory injection, and `/rainmaker`, `/val`, and `/rainmaker-*` commands. |
 | **OpenCode & Kilo Code** | Loads [`.opencode/plugins/rainmaker.mjs`](.opencode/plugins/rainmaker.mjs) to inject the ruleset, active outcome, scope cutline, and Crew context and register all 6 skills. |
 | **Cursor** | Native Cursor plugin: loads [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json), lazy rule [`rules/rainmaker.mdc`](rules/rainmaker.mdc) (`alwaysApply: false`), skills & subagents, and [`hooks/cursor-hooks.json`](hooks/cursor-hooks.json) via [`hooks/cursor-adapter.js`](hooks/cursor-adapter.js) (`sessionStart`, `subagentStart`, `beforeSubmitPrompt`, `preToolUse` failing closed with exit code `2` on deny). |
 | **Copilot Editor, Antigravity IDE, Windsurf & Kiro** | Copilot Editor and Antigravity IDE read [`AGENTS.md`](AGENTS.md) from the repository root; Windsurf and Kiro read it when included from `.windsurf/rules/` or `.kiro/steering/`. |
@@ -326,7 +326,7 @@ Implemented in [`hooks/activation.js`](hooks/activation.js), RainMaker starts in
 | `off` | Stops applying the rules (returns to standby). | Off |
 
 - **Level precedence (when activated):** `RAINMAKER_LEVEL` env > `defaultLevel` in `$XDG_CONFIG_HOME/rainmaker/config.json` (default `~/.config/rainmaker/config.json`) > `full`. Session switches are stored per hashed `session_id` in `RAINMAKER_STATE_DIR` / `CREW_SESSION_STATE_DIR`.
-- **Persona precedence:** `.rainmaker.json` `persona` > `RAINMAKER_PERSONA` env > `persona` in `$XDG_CONFIG_HOME/rainmaker/config.json` > `valentina`.
+- **Persona precedence:** `.rainmaker.json` `persona` > `RAINMAKER_PERSONA` env > `persona` in `$XDG_CONFIG_HOME/rainmaker/config.json` > `valentino`.
 
 ### Lifecycle Hooks (`hooks/claude-hooks.json` & `hooks/cursor-hooks.json`)
 
@@ -336,7 +336,7 @@ Both [`hooks/claude-hooks.json`](hooks/claude-hooks.json) (Claude Code) and [`ho
 |---|---|---|
 | `SessionStart` / `sessionStart` | [`hooks/session-start.js`](hooks/session-start.js) | `0` bytes in default standby. When activated, injects either the compact Crew roster (`<= ~250` tokens in lazy ensemble mode) or the full ruleset, sanitized `.rainmaker.json` ledger, `.rainmaker-inbox.jsonl` pending count, peer summary, Deviation-Driven memory digest, and verified tooling context. |
 | `SubagentStart` / `subagentStart` | [`hooks/subagent-start.js`](hooks/subagent-start.js) | Skips utility subagents (`Explore`, `Plan`, `research`, `image-generator`, etc.) and sibling Crew persona subagents (`RAINMAKER_SUBAGENTS=0` disables all). Injects ruleset, `activeOutcome`, `cutline`, and compact memory digest when targeting RainMaker or active solo/eager sessions. |
-| `UserPromptSubmit` / `beforeSubmitPrompt` | [`hooks/prompt.js`](hooks/prompt.js) | Handles `/rainmaker`, `/val`, `/valentina`, `/valentino`, `$rainmaker`, `@rainmaker`, `/rainmaker-*`, and `/crew` commands, manages one-shot vs. session activation, and triggers lazy hydration on first relevant prompt. |
+| `UserPromptSubmit` / `beforeSubmitPrompt` | [`hooks/prompt.js`](hooks/prompt.js) | Handles `/rainmaker`, `/val`, `/valentino`, `/valentina`, `$rainmaker`, `@rainmaker`, `/rainmaker-*`, and `/crew` commands, manages one-shot vs. session activation, and triggers lazy hydration on first relevant prompt. |
 | `PreToolUse` / `preToolUse` | [`hooks/guard.js`](hooks/guard.js) | Dormant in standby (`0` interference) and when `RAINMAKER_GUARD=0` or level is `lite`/`off`. Otherwise enforces secret, `UNSAFE_SHELL`, `UNSAFE_CODE`, VIBES `.ai-audit/**`, `.crew.json`, sibling Crew store, `.rainmaker.json` gatekeeper/censorship, and anti-memory-poisoning rules before execution. |
 
 ---
@@ -391,17 +391,17 @@ npm test
 
 | Asset Role | Light Mode | Dark Mode | Exact Dimensions & Format |
 |---|---|---|---|
-| **Emblem / Logo** *(also `assets/hero.png` & `assets/hero-dark.png`)* | [`assets/logo.png`](assets/logo.png) | [`assets/logo-dark.png`](assets/logo-dark.png) | `1210×1210` px PNG |
-| **Valentina Portrait** | [`assets/valentina.png`](assets/valentina.png) | [`assets/valentina-dark.png`](assets/valentina-dark.png) | `1210×1210` px PNG |
-| **Valentino Portrait** | [`assets/valentino.png`](assets/valentino.png) | [`assets/valentino-dark.png`](assets/valentino-dark.png) | `1218×1218` px PNG |
-| **Valentina Badge** | [`assets/badge.png`](assets/badge.png) / [`assets/badge.svg`](assets/badge.svg) | [`assets/badge-dark.png`](assets/badge-dark.png) / [`assets/badge-dark.svg`](assets/badge-dark.svg) | `912×56` px PNG (**2× Retina** for `456×28` SVG) |
-| **Valentino Badge** | [`assets/badge-valentino.png`](assets/badge-valentino.png) / [`assets/badge-valentino.svg`](assets/badge-valentino.svg) | [`assets/badge-valentino-dark.png`](assets/badge-valentino-dark.png) / [`assets/badge-valentino-dark.svg`](assets/badge-valentino-dark.svg) | `912×56` px PNG (**2× Retina** for `456×28` SVG) |
-| **Valentina Seal** | [`assets/seal.png`](assets/seal.png) / [`assets/seal.svg`](assets/seal.svg) | [`assets/seal-dark.png`](assets/seal-dark.png) / [`assets/seal-dark.svg`](assets/seal-dark.svg) | `660×316` px PNG (**HiDPI** for `380×182` SVG) |
-| **Valentino Seal** | [`assets/seal-valentino.png`](assets/seal-valentino.png) / [`assets/seal-valentino.svg`](assets/seal-valentino.svg) | [`assets/seal-valentino-dark.png`](assets/seal-valentino-dark.png) / [`assets/seal-valentino-dark.svg`](assets/seal-valentino-dark.svg) | `660×316` px PNG (**HiDPI** for `380×182` SVG) |
+| **Emblem / Logo** *(also `assets/hero.png` & `assets/hero-dark.png`)* | [`assets/logo.png`](assets/logo.png) | [`assets/logo-dark.png`](assets/logo-dark.png) | `1218×1218` px PNG |
+| **Valentino Portrait** *(Default)* | [`assets/valentino.png`](assets/valentino.png) | [`assets/valentino-dark.png`](assets/valentino-dark.png) | `1218×1218` px PNG |
+| **Valentina Portrait** *(Alter-Ego)* | [`assets/valentina.png`](assets/valentina.png) | [`assets/valentina-dark.png`](assets/valentina-dark.png) | `1210×1210` px PNG |
+| **Valentino Badge** *(Default: also `assets/badge-valentino.*`)* | [`assets/badge.png`](assets/badge.png) / [`assets/badge.svg`](assets/badge.svg) | [`assets/badge-dark.png`](assets/badge-dark.png) / [`assets/badge-dark.svg`](assets/badge-dark.svg) | `912×56` px PNG (**2× Retina** for `456×28` SVG) |
+| **Valentina Badge** *(Alter-Ego)* | [`assets/badge-valentina.png`](assets/badge-valentina.png) / [`assets/badge-valentina.svg`](assets/badge-valentina.svg) | [`assets/badge-valentina-dark.png`](assets/badge-valentina-dark.png) / [`assets/badge-valentina-dark.svg`](assets/badge-valentina-dark.svg) | `912×56` px PNG (**2× Retina** for `456×28` SVG) |
+| **Valentino Seal** *(Default: also `assets/seal-valentino.*`)* | [`assets/seal.png`](assets/seal.png) / [`assets/seal.svg`](assets/seal.svg) | [`assets/seal-dark.png`](assets/seal-dark.png) / [`assets/seal-dark.svg`](assets/seal-dark.svg) | `660×316` px PNG (**HiDPI** for `380×182` SVG) |
+| **Valentina Seal** *(Alter-Ego)* | [`assets/seal-valentina.png`](assets/seal-valentina.png) / [`assets/seal-valentina.svg`](assets/seal-valentina.svg) | [`assets/seal-valentina-dark.png`](assets/seal-valentina-dark.png) / [`assets/seal-valentina-dark.svg`](assets/seal-valentina-dark.svg) | `660×316` px PNG (**HiDPI** for `380×182` SVG) |
 
 ### Icon Suite (`assets/icons/`) & Asset Rebuild
 
-- **Icons:** [`favicon-16x16.png`](assets/icons/favicon-16x16.png) (`16×16`), [`favicon-32x32.png`](assets/icons/favicon-32x32.png) (`32×32`), [`favicon-48x48.png`](assets/icons/favicon-48x48.png) (`48×48`), [`apple-touch-icon.png`](assets/icons/apple-touch-icon.png) (`180×180`), [`icon-192.png`](assets/icons/icon-192.png) (`192×192`), [`icon-512.png`](assets/icons/icon-512.png) (`512×512`), [`icon-1024.png`](assets/icons/icon-1024.png) (`1024×1024`), [`rainmaker.icns`](assets/icons/rainmaker.icns), [`favicon.ico`](assets/favicon.ico), [`valentino-icon-512.png`](assets/icons/valentino-icon-512.png) (`512×512`), [`valentino-favicon.ico`](assets/icons/valentino-favicon.ico).
+- **Icons:** [`favicon-16x16.png`](assets/icons/favicon-16x16.png) (`16×16`), [`favicon-32x32.png`](assets/icons/favicon-32x32.png) (`32×32`), [`favicon-48x48.png`](assets/icons/favicon-48x48.png) (`48×48`), [`apple-touch-icon.png`](assets/icons/apple-touch-icon.png) (`180×180`), [`icon-192.png`](assets/icons/icon-192.png) (`192×192`), [`icon-512.png`](assets/icons/icon-512.png) (`512×512`), [`icon-1024.png`](assets/icons/icon-1024.png) (`1024×1024`), [`rainmaker.icns`](assets/icons/rainmaker.icns), [`favicon.ico`](assets/favicon.ico), [`valentino-icon-512.png`](assets/icons/valentino-icon-512.png) (`512×512`), [`valentino-favicon.ico`](assets/icons/valentino-favicon.ico), [`valentina-icon-512.png`](assets/icons/valentina-icon-512.png) (`512×512`), [`valentina-favicon.ico`](assets/icons/valentina-favicon.ico).
 - **Rebuild command:** `python3 scripts/build-assets.py [--palette {1,2,3}] [--preview-sheet]` (requires Pillow; `iconutil` on macOS).
 
 <details>
@@ -411,15 +411,15 @@ npm test
   <a href="https://github.com/openasocket/RainMaker">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
-      <img src="assets/seal.png" width="380" alt="Built & Verified with RainMaker — High-Leverage Product Verified">
+      <img src="assets/seal.png" width="380" alt="Built & Verified with RainMaker (Valentino) — High-Leverage Product Verified">
     </picture>
   </a>
 </p>
 <p align="center">
   <a href="https://github.com/openasocket/RainMaker">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/seal-valentino-dark.png">
-      <img src="assets/seal-valentino.png" width="380" alt="Built & Verified with RainMaker (Valentino) — High-Leverage Product Verified">
+      <source media="(prefers-color-scheme: dark)" srcset="assets/seal-valentina-dark.png">
+      <img src="assets/seal-valentina.png" width="380" alt="Built & Verified with RainMaker (Valentina) — High-Leverage Product Verified">
     </picture>
   </a>
 </p>

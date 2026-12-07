@@ -34,7 +34,7 @@ const CREW_PIPELINE_ORDER = [
 ### 1.2 Founding 5 — Core Build & Verification Squad
 | # | Handle & Slash Cmd | Alter-Ego Pair | Role | 3 Non-Negotiable Gates | Single-Owner Store |
 | :-: | :--- | :--- | :--- | :--- | :--- |
-| **2** | **`RainMaker`** (`/rainmaker`) | **Value Val** *(Valentina ↔ Valentino)* | VP of Product, Market Strategy, 80% Cutline & Value Gatekeeper | **Valuable · Cut-to-Bone · Measured** | `.rainmaker.json` + `.rainmaker-inbox.jsonl` |
+| **2** | **`RainMaker`** (`/rainmaker`) | **Value Val** *(Valentino ↔ Valentina)* | VP of Product, Market Strategy, 80% Cutline & Value Gatekeeper | **Valuable · Cut-to-Bone · Measured** | `.rainmaker.json` + `.rainmaker-inbox.jsonl` |
 | **3** | **`PropellerHead`** (`/propellerhead`) | **Decomp Danny / Dani** *(Daniel ↔ Daniella)* | VP of Architecture, Disjoint DAG & Post-Mortem Forensics | **Atomic · Root-Proven · Immunized** | `.propellerhead.json` |
 | **4** | **`NeckBeard`** (`/neckbeard`) | **Ashy Larry / Lari** *(Lawrence ↔ Lauren)* | Principal Systems, Security & Scale Engineer | **Safe · Fast@Load · Done** | `.neckbeard.json` |
 | **5** | **`Hipster`** (`/hipster`) | **Slick Sammy** *(Samuel ↔ Samantha)* | VP of Design, 5s UX/DX & Live-Glass E2E Verifier | **Obvious · Polished · Live-Verified** | `.hipster.json` |
@@ -86,7 +86,7 @@ Committed to Git by default (`shared: true`); `/rainmaker share off` moves `.rai
 ```json
 {
   "shared": true,
-  "persona": "valentina",
+  "persona": "valentino",
   "northStar": "Smallest scope that delivers measurable user and business value across all 9 AI coding harnesses with verified token ROI",
   "activeOutcome": "Harden 13-persona Crew Universe ensemble, peer interop, and protocol v2 alignment",
   "targetSegment": "Principal engineers, tech leads, founders, and multi-agent AI dev teams",

@@ -76,7 +76,7 @@ RainMaker/
 │   ├── cursor-adapter.js            # Cursor lifecycle event translator & fail-closed guard adapter
 │   ├── cursor-hooks.json            # Cursor hooks configuration
 │   ├── ensemble.js                  # 13-Persona Crew Universe roster, dynamic registry discovery & leader election
-│   ├── lib.js                       # Level, persona (valentina|valentino), writeAtomic, crewConfigDir, rules loader
+│   ├── lib.js                       # Level, persona (valentino|valentina), writeAtomic, crewConfigDir, rules loader
 │   ├── ledger.js                    # .rainmaker.json & inbox, ValueScore, deliverBacklogItem, envelopes & telemetry sync
 │   ├── memory.js                    # Unified $CREW_CONFIG_DIR 3-Tier Memory, enclave walls, GRPO & anti-poisoning
 │   ├── guard.js                     # PreToolUse guard: secrets, VIBES, .crew.json, sibling stores & anti-poisoning
@@ -111,7 +111,7 @@ RainMaker/
 ### 3.1 Single-Owner Value Ledger (`.rainmaker.json`) & Shared Intake (`.rainmaker-inbox.jsonl`)
 - **`hooks/ledger.js`:**
   - Manages `.rainmaker.json` (shared in Git by default; `/rainmaker share off` moves it to `~/.config/rainmaker/projects/<repo>-<hash>.json` and adds `.rainmaker.json` to `.git/info/exclude`).
-  - Supports `"persona": "valentina"` (default) `| "valentino"` (toggled via `/rainmaker persona valentino|valentina` or `/val persona valentina`).
+  - Supports `"persona": "valentino"` (default) `| "valentina"` (toggled via `/rainmaker persona valentino|valentina` or `/val persona valentina`).
   - Implements deterministic **`computeValueScore({ userImpact, urgency, ePatchHours, newBridges, isSafeGateFailure })`**:
     - If `isSafeGateFailure === true`, returns `Infinity` (`priority: "P0-MUST-FIX"`).
     - Otherwise returns `+((userImpact * urgency) / Math.max(0.25, ePatchHours + newBridges * 0.5)).toFixed(2)`.
