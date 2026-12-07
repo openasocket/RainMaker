@@ -385,7 +385,7 @@ npm test
 ## Crew Interface, Brand Assets & Badges
 
 - **Machine-Readable Descriptors:** [`crew-persona.json`](crew-persona.json) and [`.crew/universe-links.json`](.crew/universe-links.json).
-- **Pre-Rendered Badge & Seal Artwork Note:** The pre-rendered SVG/PNG badge and seal artwork displays `Focused Scope · High Impact · Measured ROI` / `High-Leverage Product Verified`; the canonical RainMaker rule gates in `AGENTS.md`, `skills/rainmaker/SKILL.md`, `crew-persona.json`, and `rules/rainmaker.mdc` are **`Valuable · Cut-to-Bone · Measured`**.
+- **Pre-Rendered Badge & Seal Artwork Note:** The pre-rendered SVG/PNG badges display `Focused Scope · High Impact · Measured ROI`, and the `512×512` serrated tax-stamp verification seals display `3-GATE VERIFIED`; the canonical RainMaker rule gates in `AGENTS.md`, `skills/rainmaker/SKILL.md`, `crew-persona.json`, and `rules/rainmaker.mdc` are **`Valuable · Cut-to-Bone · Measured`**.
 
 ### Light vs. Dark Adaptive Assets
 
@@ -396,8 +396,8 @@ npm test
 | **Valentina Portrait** *(Alter-Ego)* | [`assets/valentina.png`](assets/valentina.png) | [`assets/valentina-dark.png`](assets/valentina-dark.png) | `1210×1210` px PNG |
 | **Valentino Badge** *(Default: also `assets/badge-valentino.*`)* | [`assets/badge.png`](assets/badge.png) / [`assets/badge.svg`](assets/badge.svg) | [`assets/badge-dark.png`](assets/badge-dark.png) / [`assets/badge-dark.svg`](assets/badge-dark.svg) | `912×56` px PNG (**2× Retina** for `456×28` SVG) |
 | **Valentina Badge** *(Alter-Ego)* | [`assets/badge-valentina.png`](assets/badge-valentina.png) / [`assets/badge-valentina.svg`](assets/badge-valentina.svg) | [`assets/badge-valentina-dark.png`](assets/badge-valentina-dark.png) / [`assets/badge-valentina-dark.svg`](assets/badge-valentina-dark.svg) | `912×56` px PNG (**2× Retina** for `456×28` SVG) |
-| **Valentino Seal** *(Default: also `assets/seal-valentino.*`)* | [`assets/seal.png`](assets/seal.png) / [`assets/seal.svg`](assets/seal.svg) | [`assets/seal-dark.png`](assets/seal-dark.png) / [`assets/seal-dark.svg`](assets/seal-dark.svg) | `660×316` px PNG (**HiDPI** for `380×182` SVG) |
-| **Valentina Seal** *(Alter-Ego)* | [`assets/seal-valentina.png`](assets/seal-valentina.png) / [`assets/seal-valentina.svg`](assets/seal-valentina.svg) | [`assets/seal-valentina-dark.png`](assets/seal-valentina-dark.png) / [`assets/seal-valentina-dark.svg`](assets/seal-valentina-dark.svg) | `660×316` px PNG (**HiDPI** for `380×182` SVG) |
+| **Valentino Seal** *(Dark Default: also `assets/seal-valentino.*`)* | [`assets/seal-light.png`](assets/seal-light.png) / [`assets/seal-light.svg`](assets/seal-light.svg) *(also `seal-valentino-light.*`)* | [`assets/seal.png`](assets/seal.png) / [`assets/seal.svg`](assets/seal.svg) *(also `seal-dark.*`, `seal-valentino.*`, `seal-valentino-dark.*`)* | `512×512` px PNG & `512×512` SVG (Serrated Tax-Stamp Medallion) |
+| **Valentina Seal** *(Alter-Ego, Dark Default)* | [`assets/seal-valentina-light.png`](assets/seal-valentina-light.png) / [`assets/seal-valentina-light.svg`](assets/seal-valentina-light.svg) | [`assets/seal-valentina.png`](assets/seal-valentina.png) / [`assets/seal-valentina.svg`](assets/seal-valentina.svg) *(also `seal-valentina-dark.*`)* | `512×512` px PNG & `512×512` SVG (Serrated Tax-Stamp Medallion) |
 
 ### Icon Suite (`assets/icons/`) & Asset Rebuild
 
@@ -410,16 +410,18 @@ npm test
 <p align="center">
   <a href="https://github.com/openasocket/RainMaker">
     <picture>
+      <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
       <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
-      <img src="assets/seal.png" width="380" alt="Built & Verified with RainMaker (Valentino) — High-Leverage Product Verified">
+      <img src="assets/seal.png" width="220" height="220" alt="Built & Verified with RainMaker (Value Valentino) — 3-Gate Verified">
     </picture>
   </a>
 </p>
 <p align="center">
   <a href="https://github.com/openasocket/RainMaker">
     <picture>
+      <source media="(prefers-color-scheme: light)" srcset="assets/seal-valentina-light.png">
       <source media="(prefers-color-scheme: dark)" srcset="assets/seal-valentina-dark.png">
-      <img src="assets/seal-valentina.png" width="380" alt="Built & Verified with RainMaker (Valentina) — High-Leverage Product Verified">
+      <img src="assets/seal-valentina.png" width="220" height="220" alt="Built & Verified with RainMaker (Value Valentina) — 3-Gate Verified">
     </picture>
   </a>
 </p>
@@ -429,7 +431,7 @@ npm test
 
 ```markdown
 [![RainMaker Verified: Focused Scope · High Impact · Measured ROI](https://raw.githubusercontent.com/openasocket/RainMaker/main/assets/badge.svg)](https://github.com/openasocket/RainMaker)
-[![Built & Verified with RainMaker — High-Leverage Product Verified](https://raw.githubusercontent.com/openasocket/RainMaker/main/assets/seal.svg)](https://github.com/openasocket/RainMaker)
+[![Built & Verified with RainMaker — 3-Gate Verified](https://raw.githubusercontent.com/openasocket/RainMaker/main/assets/seal.svg)](https://github.com/openasocket/RainMaker)
 ```
 
 </details>

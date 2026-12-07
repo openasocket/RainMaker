@@ -61,6 +61,24 @@ PALETTES = {
         "pill_bg": (26, 18, 42, 255),
         "pill_col": (251, 113, 133, 255),    # Red-Pen Rose-Crimson pill
         "foot_link": (167, 139, 250, 255),
+        "seal_dark": {
+            "ground": (11, 14, 26, 255),        # #0B0E1A
+            "surface": (20, 24, 43, 255),       # #14182B
+            "ink": (248, 250, 252, 255),        # #F8FAFC
+            "accent": (139, 92, 246, 255),      # #8B5CF6 Royal Violet
+            "accent2": (244, 63, 94, 255),      # #F43F5E Red-Pen Crimson
+            "ribbon_fill": (109, 40, 217, 255), # #6D28D9 Sovereign Deep Violet (7.10:1 AAA w/ #FFF)
+            "rim_outline": (248, 250, 252, 55),
+        },
+        "seal_light": {
+            "ground": (250, 248, 255, 255),     # #FAF8FF
+            "surface": (238, 234, 248, 255),    # #EEEAF8
+            "ink": (24, 19, 43, 255),           # #18132B
+            "accent": (109, 40, 217, 255),      # #6D28D9 Sovereign Violet
+            "accent2": (225, 29, 72, 255),      # #E11D48 Red-Pen Crimson
+            "ribbon_fill": (91, 33, 182, 255),  # #5B21B6 Deep Royal Violet (8.98:1 AAA w/ #FFF)
+            "rim_outline": (24, 19, 43, 64),
+        },
     },
     2: {
         "name": "Palette 2: Red-Pen Executive Crimson · Platinum Silver · Royal Indigo",
@@ -80,6 +98,24 @@ PALETTES = {
         "pill_bg": (28, 17, 26, 255),
         "pill_col": (226, 232, 240, 255),
         "foot_link": (251, 113, 133, 255),
+        "seal_dark": {
+            "ground": (13, 15, 22, 255),
+            "surface": (22, 26, 38, 255),
+            "ink": (248, 250, 252, 255),
+            "accent": (225, 29, 72, 255),
+            "accent2": (129, 140, 248, 255),
+            "ribbon_fill": (190, 18, 60, 255),
+            "rim_outline": (248, 250, 252, 55),
+        },
+        "seal_light": {
+            "ground": (255, 248, 250, 255),
+            "surface": (248, 236, 240, 255),
+            "ink": (24, 18, 28, 255),
+            "accent": (190, 18, 60, 255),
+            "accent2": (79, 70, 229, 255),
+            "ribbon_fill": (159, 18, 57, 255),
+            "rim_outline": (24, 18, 28, 64),
+        },
     },
     3: {
         "name": "Palette 3: Brushed Gunmetal · Electric Cobalt · Amethyst Violet",
@@ -99,6 +135,24 @@ PALETTES = {
         "pill_bg": (18, 25, 46, 255),
         "pill_col": (192, 132, 252, 255),
         "foot_link": (96, 165, 250, 255),
+        "seal_dark": {
+            "ground": (10, 15, 28, 255),
+            "surface": (18, 27, 48, 255),
+            "ink": (248, 250, 252, 255),
+            "accent": (59, 130, 246, 255),
+            "accent2": (168, 85, 247, 255),
+            "ribbon_fill": (29, 78, 216, 255),
+            "rim_outline": (248, 250, 252, 55),
+        },
+        "seal_light": {
+            "ground": (245, 248, 255, 255),
+            "surface": (232, 238, 252, 255),
+            "ink": (15, 23, 42, 255),
+            "accent": (29, 78, 216, 255),
+            "accent2": (126, 34, 206, 255),
+            "ribbon_fill": (30, 64, 175, 255),
+            "rim_outline": (15, 23, 42, 64),
+        },
     },
 }
 
@@ -279,65 +333,185 @@ def build_badge_png(sticker_img: Image.Image, palette_id: int = 1) -> Image.Imag
     return img
 
 
-def build_seal_png(sticker_img: Image.Image, palette_id: int = 1) -> Image.Image:
+def _star4_points(cx: float, cy: float, r_outer: float, r_inner: float) -> list[tuple[float, float]]:
+    """Return 8-vertex 4-point star polygon points starting at top (-pi/2)."""
+    pts = []
+    for i in range(8):
+        ang = -math.pi / 2 + i * (math.pi / 4)
+        r = r_outer if i % 2 == 0 else r_inner
+        pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+    return pts
+
+
+def _rosette_points(cx: float, cy: float, r_outer: float, notches: int, tooth_depth: float) -> list[tuple[float, float]]:
+    """Return serrated rosette polygon points with `notches` teeth starting at -pi/2."""
+    pts = []
+    total = notches * 2
+    r_inner = r_outer - tooth_depth
+    for i in range(total):
+        ang = -math.pi / 2 + i * (2 * math.pi / total)
+        r = r_outer if i % 2 == 0 else r_inner
+        pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+    return pts
+
+
+def build_seal_png(
+    sticker_img: Image.Image,
+    palette_id: int = 1,
+    theme: str = "dark",
+    codename: str = "VALUE VALENTINO",
+) -> Image.Image:
+    """Build canonical 512x512 serrated tax-stamp verification medallion (2x supersampled)."""
     _require_pillow()
-    pal = PALETTES[palette_id]
-    W, H = 660, 316
+    tok = PALETTES[palette_id]["seal_light" if theme == "light" else "seal_dark"]
+    ground = tok["ground"]
+    surface = tok["surface"]
+    ink = tok["ink"]
+    accent = tok["accent"]
+    accent2 = tok["accent2"]
+    ribbon_fill = tok["ribbon_fill"]
+    rim_outline = tok["rim_outline"]
+
+    S = 2  # 2x supersampling -> 1024x1024 downsampled to 512x512 via LANCZOS
+    W = H = 512 * S
+    cx = cy = 256 * S
+
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    header_text = "BUILT & VERIFIED WITH RAINMAKER"
-    headline = "HIGH-LEVERAGE PRODUCT VERIFIED"
-    checks = [
-        "High-Impact Wedge: targets real user & market leverage",
-        "Focused Execution: zero distractions or scope drift",
-        "Safety First: trust-boundary & data risks prioritized",
-        "Measured Delivery: verified by code, UX, and chaos proof",
-    ]
-    pill_text = "VERIFIED: FOCUSED   ·   HIGH-IMPACT   ·   MEASURED"
-    footer_left = "openasocket/RainMaker"
-    footer_right = "· Built for real user outcomes, not engineering theater"
+    # 1. Outer 36-tooth serrated tax-stamp rosette
+    rosette = _rosette_points(cx, cy, 238 * S, 36, 16 * S)
+    draw.polygon(rosette, fill=accent)
 
-    draw.rounded_rectangle([2, 2, W - 3, H - 3], radius=24, fill=pal["card_bg"], outline=pal["outer_border"], width=3)
-    draw.rounded_rectangle([8, 8, W - 9, H - 9], radius=20, fill=pal["inner_bg"], outline=pal["inner_border"], width=1)
-    draw.rounded_rectangle([14, 14, W - 15, 56], radius=14, fill=pal["header_bg"])
+    # 2. Inner verification ring band
+    r_band = 210 * S
+    draw.ellipse([cx - r_band, cy - r_band, cx + r_band, cy + r_band], fill=ground)
 
-    f_header = load_mono_font(17, bold=True)
-    f_head = load_mono_font(20, bold=True)
-    f_check = load_mono_font(12, bold=False)
-    f_pill = load_mono_font(13, bold=True)
-    f_foot_b = load_mono_font(13, bold=True)
-    f_foot = load_mono_font(12, bold=False)
+    r_ring1 = 203 * S
+    draw.ellipse([cx - r_ring1, cy - r_ring1, cx + r_ring1, cy + r_ring1], outline=accent2, width=5 * S)
 
-    draw_star(draw, 35, 35, 7, 3.2, pal["header_col"])
-    draw.text((54, 25), header_text, fill=pal["header_col"], font=f_header)
-    hb = draw.textbbox((54, 25), header_text, font=f_header)
-    draw_star(draw, hb[2] + 18, 35, 7, 3.2, pal["header_col"])
-    draw.ellipse([W - 48, 25, W - 28, 45], fill=pal["dot_col"])
+    r_ring2 = 182 * S
+    draw.ellipse([cx - r_ring2, cy - r_ring2, cx + r_ring2, cy + r_ring2], outline=accent, width=int(2.5 * S))
 
-    char_size = 166
+    # 3. 6 perimeter 4-point stars along the open left/right verification ring arcs
+    #    (2, 3, 4, 8, 9, 10 o'clock — never clipped by top or bottom banners)
+    for i in (0, 1, 5, 6, 7, 11):
+        ang = i * (2 * math.pi / 12)
+        sx = cx + math.cos(ang) * (192.5 * S)
+        sy = cy + math.sin(ang) * (192.5 * S)
+        star_col = accent2 if i in (0, 6) else accent
+        draw.polygon(_star4_points(sx, sy, 8.0 * S, 2.8 * S), fill=star_col)
+
+    # 4. Centerpiece circular portrait medallion
+    med_cx, med_cy = cx, 256 * S
+    r_med = 156 * S
+    draw.ellipse(
+        [med_cx - r_med, med_cy - r_med, med_cx + r_med, med_cy + r_med],
+        fill=surface,
+    )
+
+    # Clip canonical comic-ink sticker cleanly inside inner circle and alpha-composite
+    # over the themed `surface` fill (do NOT overwrite surface with transparent pixels).
+    r_clip = 150 * S
+    portrait_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    char_size = int(286 * S)
     char_resized = sticker_img.resize((char_size, char_size), Image.Resampling.LANCZOS)
-    img.alpha_composite(char_resized, (16, 72))
+    px = int(med_cx - char_size // 2)
+    py = int(med_cy - char_size // 2 + 4 * S)
+    portrait_layer.alpha_composite(char_resized, (px, py))
 
-    rx = 192
-    draw.text((rx, 72), headline, fill=(248, 250, 252, 255), font=f_head)
+    clip_mask = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(clip_mask).ellipse(
+        [med_cx - r_clip, med_cy - r_clip, med_cx + r_clip, med_cy + r_clip],
+        fill=255,
+    )
+    r_ch, g_ch, b_ch, a_ch = portrait_layer.split()
+    clipped_alpha = Image.composite(a_ch, Image.new("L", (W, H), 0), clip_mask)
+    clipped_portrait = Image.merge("RGBA", (r_ch, g_ch, b_ch, clipped_alpha))
+    img.alpha_composite(clipped_portrait)
 
-    cy = 106
-    for line in checks:
-        draw_check(draw, rx, cy + 2, 11, pal["check_col"], width=2)
-        draw.text((rx + 18, cy), line, fill=(203, 213, 225, 255), font=f_check)
-        cy += 25
+    # Crisp medallion rim + subtle inner hairline
+    draw.ellipse(
+        [med_cx - r_med, med_cy - r_med, med_cx + r_med, med_cy + r_med],
+        outline=accent,
+        width=int(4.5 * S),
+    )
+    r_inner_rim = 149 * S
+    draw.ellipse(
+        [med_cx - r_inner_rim, med_cy - r_inner_rim, med_cx + r_inner_rim, med_cy + r_inner_rim],
+        outline=rim_outline,
+        width=int(1.5 * S),
+    )
 
-    pill_box = [rx, 212, W - 24, 250]
-    draw.rounded_rectangle(pill_box, radius=10, fill=pal["pill_bg"], outline=pal["pill_col"], width=2)
-    draw.text((rx + 14, 224), pill_text, fill=pal["pill_col"], font=f_pill)
+    # 5. Top identity pill: RAINMAKER · VALUE VALENTINO / VALUE VALENTINA
+    top_w, top_h = 306 * S, 40 * S
+    top_x = cx - top_w // 2
+    top_y = 54 * S
+    draw.rounded_rectangle(
+        [top_x, top_y, top_x + top_w, top_y + top_h],
+        radius=20 * S,
+        fill=ground,
+        outline=accent,
+        width=3 * S,
+    )
+    f_top = load_mono_font(15 * S, bold=True)
+    top_label = f"RAINMAKER · {codename}"
+    tb = draw.textbbox((0, 0), top_label, font=f_top)
+    tw, th = tb[2] - tb[0], tb[3] - tb[1]
+    draw.text(
+        (cx - tw / 2 - tb[0], top_y + (top_h - th) / 2 - tb[1]),
+        top_label,
+        fill=ink,
+        font=f_top,
+    )
 
-    draw.line([(24, 270), (W - 24, 270)], fill=(139, 92, 246, 85), width=1)
-    draw.text((24, 283), footer_left, fill=pal["foot_link"], font=f_foot_b)
-    fb = draw.textbbox((24, 283), footer_left, font=f_foot_b)
-    draw.text((fb[2] + 8, 284), footer_right, fill=(148, 163, 184, 255), font=f_foot)
+    # 6. Bottom verification ribbon pill: [check] 3-GATE VERIFIED [4-point star]
+    bot_w, bot_h = 312 * S, 44 * S
+    bot_x = cx - bot_w // 2
+    bot_y = 406 * S
+    draw.rounded_rectangle(
+        [bot_x, bot_y, bot_x + bot_w, bot_y + bot_h],
+        radius=22 * S,
+        fill=ribbon_fill,
+        outline=ground,
+        width=int(3.5 * S),
+    )
+    f_bot = load_mono_font(16 * S, bold=True)
+    bot_label = "3-GATE VERIFIED"
+    bb = draw.textbbox((0, 0), bot_label, font=f_bot)
+    bw, bh = bb[2] - bb[0], bb[3] - bb[1]
+    check_w = 14 * S
+    star_w = 14 * S
+    gap = 11 * S
+    total_w = check_w + gap + bw + gap + star_w
+    start_x = cx - total_w / 2
+    mid_y = bot_y + bot_h / 2
 
-    return img
+    # Vector checkmark (left)
+    ck_x = start_x
+    draw.line(
+        [
+            (ck_x, mid_y + 1 * S),
+            (ck_x + 4.5 * S, mid_y + 5.5 * S),
+            (ck_x + 13 * S, mid_y - 5.5 * S),
+        ],
+        fill=(255, 255, 255, 255),
+        width=int(2.8 * S),
+        joint="curve",
+    )
+    # Centered label
+    text_x = start_x + check_w + gap
+    draw.text(
+        (text_x - bb[0], mid_y - bh / 2 - bb[1]),
+        bot_label,
+        fill=(255, 255, 255, 255),
+        font=f_bot,
+    )
+    # Vector 4-point star (right)
+    star_cx = text_x + bw + gap + star_w / 2
+    draw.polygon(_star4_points(star_cx, mid_y, 7.2 * S, 2.5 * S), fill=(255, 255, 255, 255))
+
+    return img.resize((512, 512), Image.Resampling.LANCZOS)
 
 
 def build_app_icon(sticker_dark: Image.Image, palette_id: int = 1, size: int = 1024) -> Image.Image:
@@ -439,8 +613,10 @@ def build_palette_preview_sheet(c_sticker: Image.Image) -> Image.Image:
         sheet.alpha_composite(ic_img, (42, y + 124))
         draw.text((214, y + 164), "App Icon / favicon.ico\nZero green · Zero gold\nDistinct in 5-Character Crew", fill=(203, 213, 225, 255), font=load_mono_font(15))
 
-        s_img = build_seal_png(c_sticker, palette_id=pid).resize((560, 268), Image.Resampling.LANCZOS)
-        sheet.alpha_composite(s_img, (814, y + 22))
+        s_dark = build_seal_png(c_sticker, palette_id=pid, theme="dark").resize((240, 240), Image.Resampling.LANCZOS)
+        s_light = build_seal_png(c_sticker, palette_id=pid, theme="light").resize((240, 240), Image.Resampling.LANCZOS)
+        sheet.alpha_composite(s_dark, (840, y + 44))
+        sheet.alpha_composite(s_light, (1110, y + 44))
         y += 320
     return sheet
 
@@ -482,23 +658,74 @@ def main():
             encoding="utf-8",
         )
 
-    # Valentino Seals (Default + Explicit)
-    seal_valentino = build_seal_png(valentino_sticker, palette_id=args.palette)
+    # Valentino Seals (Dark-identity default + explicit Dark/Light)
+    seal_valentino_dark = build_seal_png(
+        valentino_sticker,
+        palette_id=args.palette,
+        theme="dark",
+        codename="VALUE VALENTINO",
+    )
+    seal_valentino_dark_svg = wrap_svg_with_png(
+        seal_valentino_dark,
+        512,
+        512,
+        "RainMaker Verification Seal — Value Valentino (Dark)",
+        "RainMaker Value Valentino 512x512 serrated verification seal (Dark): Valuable, Cut-to-Bone, Measured",
+    )
     for seal_name in ("seal", "seal-dark", "seal-valentino", "seal-valentino-dark"):
-        seal_valentino.save(ASSETS / f"{seal_name}.png")
-        (ASSETS / f"{seal_name}.svg").write_text(
-            wrap_svg_with_png(seal_valentino, 380, 182, svg_title, svg_aria),
-            encoding="utf-8",
-        )
+        seal_valentino_dark.save(ASSETS / f"{seal_name}.png")
+        (ASSETS / f"{seal_name}.svg").write_text(seal_valentino_dark_svg, encoding="utf-8")
 
-    # Valentina Seals (Alter-Ego)
-    seal_valentina = build_seal_png(valentina_sticker, palette_id=args.palette)
+    seal_valentino_light = build_seal_png(
+        valentino_sticker,
+        palette_id=args.palette,
+        theme="light",
+        codename="VALUE VALENTINO",
+    )
+    seal_valentino_light_svg = wrap_svg_with_png(
+        seal_valentino_light,
+        512,
+        512,
+        "RainMaker Verification Seal — Value Valentino (Light)",
+        "RainMaker Value Valentino 512x512 serrated verification seal (Light): Valuable, Cut-to-Bone, Measured",
+    )
+    for seal_name in ("seal-light", "seal-valentino-light"):
+        seal_valentino_light.save(ASSETS / f"{seal_name}.png")
+        (ASSETS / f"{seal_name}.svg").write_text(seal_valentino_light_svg, encoding="utf-8")
+
+    # Valentina Seals (Alter-Ego Dark default + explicit Dark/Light)
+    seal_valentina_dark = build_seal_png(
+        valentina_sticker,
+        palette_id=args.palette,
+        theme="dark",
+        codename="VALUE VALENTINA",
+    )
+    seal_valentina_dark_svg = wrap_svg_with_png(
+        seal_valentina_dark,
+        512,
+        512,
+        "RainMaker Verification Seal — Value Valentina (Dark)",
+        "RainMaker Value Valentina 512x512 serrated verification seal (Dark): Valuable, Cut-to-Bone, Measured",
+    )
     for seal_name in ("seal-valentina", "seal-valentina-dark"):
-        seal_valentina.save(ASSETS / f"{seal_name}.png")
-        (ASSETS / f"{seal_name}.svg").write_text(
-            wrap_svg_with_png(seal_valentina, 380, 182, svg_title, svg_aria),
-            encoding="utf-8",
-        )
+        seal_valentina_dark.save(ASSETS / f"{seal_name}.png")
+        (ASSETS / f"{seal_name}.svg").write_text(seal_valentina_dark_svg, encoding="utf-8")
+
+    seal_valentina_light = build_seal_png(
+        valentina_sticker,
+        palette_id=args.palette,
+        theme="light",
+        codename="VALUE VALENTINA",
+    )
+    seal_valentina_light_svg = wrap_svg_with_png(
+        seal_valentina_light,
+        512,
+        512,
+        "RainMaker Verification Seal — Value Valentina (Light)",
+        "RainMaker Value Valentina 512x512 serrated verification seal (Light): Valuable, Cut-to-Bone, Measured",
+    )
+    seal_valentina_light.save(ASSETS / "seal-valentina-light.png")
+    (ASSETS / "seal-valentina-light.svg").write_text(seal_valentina_light_svg, encoding="utf-8")
 
     # App Icons & Favicons in the same palette (Valentino default, Valentina alter-ego)
     master_valentino = build_app_icon(valentino_sticker, palette_id=args.palette, size=1024)

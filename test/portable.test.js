@@ -142,14 +142,20 @@ test('target repository layout matches SPEC.md', () => {
     'assets/seal.png',
     'assets/seal-dark.svg',
     'assets/seal-dark.png',
+    'assets/seal-light.svg',
+    'assets/seal-light.png',
     'assets/seal-valentino.svg',
     'assets/seal-valentino.png',
     'assets/seal-valentino-dark.svg',
     'assets/seal-valentino-dark.png',
+    'assets/seal-valentino-light.svg',
+    'assets/seal-valentino-light.png',
     'assets/seal-valentina.svg',
     'assets/seal-valentina.png',
     'assets/seal-valentina-dark.svg',
     'assets/seal-valentina-dark.png',
+    'assets/seal-valentina-light.svg',
+    'assets/seal-valentina-light.png',
     'assets/icons/apple-touch-icon.png',
     'assets/icons/favicon-16x16.png',
     'assets/icons/favicon-32x32.png',
@@ -492,8 +498,47 @@ test('Value Valentino is the default persona and default hero/logo/badge/seal/ic
   assert.strictEqual(bytesEqual('assets/badge.png', 'assets/badge-valentina.png'), false, 'default badge.png must differ from alter-ego badge-valentina.png');
 
   assert.ok(bytesEqual('assets/seal.png', 'assets/seal-valentino.png'), 'assets/seal.png must match assets/seal-valentino.png');
+  assert.ok(bytesEqual('assets/seal.png', 'assets/seal-dark.png'), 'assets/seal.png must match assets/seal-dark.png (dark-identity default)');
   assert.ok(bytesEqual('assets/seal-dark.png', 'assets/seal-valentino-dark.png'), 'assets/seal-dark.png must match assets/seal-valentino-dark.png');
+  assert.ok(bytesEqual('assets/seal-light.png', 'assets/seal-valentino-light.png'), 'assets/seal-light.png must match assets/seal-valentino-light.png');
+  assert.ok(bytesEqual('assets/seal-valentina.png', 'assets/seal-valentina-dark.png'), 'assets/seal-valentina.png must match assets/seal-valentina-dark.png (dark-identity default)');
+  assert.strictEqual(bytesEqual('assets/seal-dark.png', 'assets/seal-light.png'), false, 'dark and light Valentino seals must differ');
+  assert.strictEqual(bytesEqual('assets/seal-valentina-dark.png', 'assets/seal-valentina-light.png'), false, 'dark and light Valentina seals must differ');
   assert.strictEqual(bytesEqual('assets/seal.png', 'assets/seal-valentina.png'), false, 'default seal.png must differ from alter-ego seal-valentina.png');
+  assert.strictEqual(bytesEqual('assets/seal-light.png', 'assets/seal-valentina-light.png'), false, 'seal-light.png must differ from alter-ego seal-valentina-light.png');
+
+  assert.ok(bytesEqual('assets/seal.svg', 'assets/seal-dark.svg'), 'assets/seal.svg must match assets/seal-dark.svg (dark-identity default)');
+  assert.ok(bytesEqual('assets/seal.svg', 'assets/seal-valentino.svg'), 'assets/seal.svg must match assets/seal-valentino.svg');
+  assert.ok(bytesEqual('assets/seal-dark.svg', 'assets/seal-valentino-dark.svg'), 'assets/seal-dark.svg must match assets/seal-valentino-dark.svg');
+  assert.ok(bytesEqual('assets/seal-light.svg', 'assets/seal-valentino-light.svg'), 'assets/seal-light.svg must match assets/seal-valentino-light.svg');
+  assert.ok(bytesEqual('assets/seal-valentina.svg', 'assets/seal-valentina-dark.svg'), 'assets/seal-valentina.svg must match assets/seal-valentina-dark.svg');
+
+  const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  for (const base of [
+    'seal',
+    'seal-dark',
+    'seal-light',
+    'seal-valentino',
+    'seal-valentino-dark',
+    'seal-valentino-light',
+    'seal-valentina',
+    'seal-valentina-dark',
+    'seal-valentina-light',
+  ]) {
+    const pngBuf = fs.readFileSync(p(`assets/${base}.png`));
+    assert.ok(pngBuf.length > 24 && pngBuf.subarray(0, 8).equals(PNG_SIG), `assets/${base}.png must be a valid PNG`);
+    assert.strictEqual(pngBuf.readUInt32BE(16), 512, `assets/${base}.png width must be 512`);
+    assert.strictEqual(pngBuf.readUInt32BE(20), 512, `assets/${base}.png height must be 512`);
+    assert.strictEqual(pngBuf[25], 6, `assets/${base}.png must be RGBA (color type 6)`);
+
+    const svgText = readText(`assets/${base}.svg`);
+    assert.ok(svgText.includes('width="512" height="512"'), `assets/${base}.svg must have width="512" height="512"`);
+    assert.ok(svgText.includes('viewBox="0 0 512 512"'), `assets/${base}.svg must have viewBox="0 0 512 512"`);
+    assert.ok(
+      svgText.includes(`href="data:image/png;base64,${pngBuf.toString('base64')}"`),
+      `assets/${base}.svg must embed exact paired PNG for visual parity`
+    );
+  }
 
   assert.ok(bytesEqual('favicon.ico', 'assets/favicon.ico'), 'favicon.ico must match assets/favicon.ico');
   assert.ok(bytesEqual('favicon.ico', 'assets/icons/valentino-favicon.ico'), 'favicon.ico must match assets/icons/valentino-favicon.ico');
