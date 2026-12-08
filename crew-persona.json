@@ -47,6 +47,20 @@
     "datasetsEngine": "engine/datasets.js",
     "connectorsEngine": "engine/connectors.js",
     "toolInstaller": "scripts/install-tools.js",
+    "tools": [
+      "crew-graph",
+      "jq",
+      "duckdb",
+      "gh"
+    ],
+    "graphTool": {
+      "id": "crew-graph",
+      "binary": "crew-graph",
+      "repo": "openasocket/crew-graph",
+      "storePath": ".crew/graph.json",
+      "owner": "rainmaker",
+      "yieldToOwner": "crew-flashmob"
+    },
     "datasets": [
       "litellm-model-pricing",
       "us-census-naics-bls",

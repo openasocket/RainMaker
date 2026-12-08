@@ -37,7 +37,7 @@ The installer writes atomic, regular file copies (`0o600` config/registry writes
 | `--antigravity-skills` | Shortcut for `--antigravity-mode=skills` (`1x` quota default) |
 | `--antigravity-agents` | Shortcut for `--antigravity-mode=agents` (`4x` custom agents rollback) |
 | `--sloptimize[=auto\|enabled\|disabled]` | Configure SlopTimize (`st`) tooling policy (default: `auto`; `--no-sloptimize` sets `disabled`) |
-| `--graph-nav[=auto\|enabled\|disabled]` | Configure RustyGraphify policy (default: `auto`; `--no-graph-nav` sets `disabled`) |
+| `--graph-nav[=auto\|enabled\|disabled]` | Configure `crew-graph` navigation policy (default: `auto`; `--no-graph-nav` sets `disabled`) |
 | `--json` | Emit a machine-readable JSON sync report |
 | `-h, --help` | Show CLI usage and option help |
 
@@ -74,14 +74,14 @@ Tooling preferences are persisted under `$XDG_CONFIG_HOME/rainmaker/config.json`
 | `XDG_CONFIG_HOME` | Installer & hooks | Overrides default `~/.config` base for `rainmaker/config.json`, `rainmaker/telemetry/`, and OpenCode peer detection |
 | `CREW_ANTIGRAVITY_MODE` | Installer (`scripts/antigravity-mode.js`) | Sets default Antigravity mode (`skills` / `1x` vs. `agents` / `4x`) when `--antigravity-mode` is not passed |
 | `CREW_SLOPTIMIZE_MODE` | Installer & hooks | Overrides SlopTimize (`st`) tooling policy (`auto`, `enabled`, `disabled`) |
-| `CREW_GRAPH_NAVIGATION_MODE` | Installer & hooks | Overrides RustyGraphify graph-navigation policy (`auto`, `enabled`, `disabled`) |
+| `CREW_GRAPH_NAVIGATION_MODE` | Installer & hooks | Overrides `crew-graph` navigation policy (`auto`, `enabled`, `disabled`) |
 | `ST_DISABLED` | Installer & hooks | When `1`, forces SlopTimize (`st`) off with zero `st` prefixing |
 | `COPILOT_HOME` | Hooks (`hooks/ensemble.js`) | Overrides default `~/.copilot` root for Crew peer detection (Copilot installation itself is `copilot` CLI-only) |
 
 ## On-Demand Engines & Optional Local CLI Tools (`scripts/install-tools.js`)
 
 - **On-demand engines (`engine/`):** `SYNC_ITEMS` and `package.json` `"files"` include `engine/` (`engine/roi-calc.js`, `engine/datasets.js`, `engine/connectors.js`), and `crew-persona.json` advertises them under `"tooling"`. Standby hooks emit `0` bytes; engines load strictly on demand and cap default `--json` stdout at `<= 8 KiB`.
-- **Optional local CLI tools (`jq`, `duckdb`, `gh`):** Strictly user-invoked via `npm run rainmaker:check-tools` (`node scripts/install-tools.js --check`) and `npm run rainmaker:install-tools` (`node scripts/install-tools.js`, supporting `--dry-run`, `--tools`, `--category data|backlog|all`, `--json`). Executes with `shell: false` and a scrubbed child environment (never auto-installed during agent turns).
+- **Optional local CLI tools (`crew-graph`, `jq`, `duckdb`, `gh`):** Strictly user-invoked via `npm run rainmaker:check-tools` (`node scripts/install-tools.js --check`) and `npm run rainmaker:install-tools` (`node scripts/install-tools.js`, supporting `--dry-run`, `--tools`, `--category graph|data|backlog|all`, `--json`). `crew-graph` installs solo from SHA-256-verified `openasocket/crew-graph` GitHub Release binaries (with `cargo install --git https://github.com/openasocket/crew-graph.git --locked crew-graph` fallback), and automatically defers graph ownership when `$CREW_CONFIG_DIR/graph-owner.json` sets `"owner": "crew-flashmob"`. Executes with `shell: false` and a scrubbed child environment (never auto-installed during agent turns).
 - **Offline datasets & read-only connectors:** Benchmark datasets (`litellm-model-pricing`, `us-census-naics-bls`, `saas-pricing-benchmarks`, `sec-edgar-snapshots`) live outside the repo under `$CREW_CONFIG_DIR/datasets/` (`--enclave`-safe); read-only `INV-16` external connector templates live in `templates/mcp-connectors.rainmaker.json`.
 
 ## Optional Crew Spark Automation

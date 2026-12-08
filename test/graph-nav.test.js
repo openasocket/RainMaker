@@ -87,9 +87,11 @@ function runSessionStart(cwd, env) {
 
 test('standalone instructions enforce validate-environment-first lazy-load and skip-when-unconfigured contract for SlopTimize and Graph Nav', () => {
   const graphTokens = [
-    'command -v st rustygraphify',
-    'test -f rustygraphify-out/graph.json',
+    'command -v crew-graph st',
+    'test -f .crew/graph.json',
     'st graph stats',
+    'crew-graph build --json --owner rainmaker --respect-owner',
+    'crew-flashmob graph refresh',
     'graph-navigation.md',
     '$CREW_GRAPH_NAVIGATION_PROMPT',
     'executiveModel.graphNavigationPromptPath',
@@ -132,6 +134,7 @@ test('standalone instructions enforce validate-environment-first lazy-load and s
   const roiDoc = readText('skills/rainmaker-roi/SKILL.md');
   assert.ok(roiDoc.includes('st gain'), 'skills/rainmaker-roi/SKILL.md must reference st gain');
   assert.ok(roiDoc.includes('st gain --graph-tools'), 'skills/rainmaker-roi/SKILL.md must reference st gain --graph-tools');
+  assert.ok(roiDoc.includes('.crew/graph.json'), 'skills/rainmaker-roi/SKILL.md must reference .crew/graph.json');
   assert.ok(roiDoc.includes('command -v st'), 'skills/rainmaker-roi/SKILL.md must gate telemetry on command -v st');
   assert.ok(roiDoc.includes('ST_DISABLED!=1'), 'skills/rainmaker-roi/SKILL.md must respect ST_DISABLED!=1');
   assert.ok(roiDoc.includes('CREW_SLOPTIMIZE_MODE!=disabled'), 'skills/rainmaker-roi/SKILL.md must respect CREW_SLOPTIMIZE_MODE!=disabled');
@@ -350,16 +353,31 @@ test('environment-validated lazy-load and clean opt-out for SlopTimize and Graph
     assert.strictEqual(stOnlyRt.graphNavigation.active, false);
     assert.strictEqual(stOnlyRt.graphNavigation.promptPath, null);
 
-    // 3. Fake rustygraphify + no rustygraphify-out/graph.json: Graph Nav still inactive
-    makeFakeExecutable(binDir, 'rustygraphify');
+    // 3. Fake crew-graph + no local graph: Graph Nav still inactive
+    makeFakeExecutable(binDir, 'crew-graph');
     assert.strictEqual(resolveToolingRuntime(ws, stOnlyEnv).graphNavigation.active, false);
 
-    // 4. Add rustygraphify-out/graph.json: both active, session-start stays <= 1100t and leaks zero raw paths
-    fs.mkdirSync(path.join(ws, 'rustygraphify-out'), { recursive: true });
-    fs.writeFileSync(path.join(ws, 'rustygraphify-out', 'graph.json'), '{}', 'utf8');
+    // 4. Add .crew/graph.json (solo owner=rainmaker): both active, session-start stays <= 1100t and leaks zero raw paths
+    fs.mkdirSync(path.join(ws, '.crew'), { recursive: true });
+    fs.writeFileSync(
+      path.join(ws, '.crew', 'graph.json'),
+      JSON.stringify({
+        schema: 'crew.code-graph.v1',
+        owner: 'rainmaker',
+        nodes: [{ id: 'n1', file: 'hooks/tooling.js' }],
+        edges: [{ from: 'hooks/lib.js', to: 'hooks/tooling.js' }],
+      }),
+      'utf8'
+    );
     const bothRt = resolveToolingRuntime(ws, stOnlyEnv);
     assert.strictEqual(bothRt.sloptimize.active, true);
     assert.strictEqual(bothRt.graphNavigation.active, true);
+    assert.strictEqual(bothRt.graphNavigation.hasCrewGraph, true);
+    assert.strictEqual(bothRt.graphNavigation.localGraphPath, '.crew/graph.json');
+    assert.strictEqual(bothRt.graphNavigation.localGraphSource, 'crew-graph');
+    assert.strictEqual(bothRt.graphNavigation.ownedByFlashmob, false);
+    assert.strictEqual(bothRt.graphNavigation.canWriteGraph, true);
+    assert.strictEqual(bothRt.graphNavigation.refreshCommand, 'crew-graph build --json --owner rainmaker --respect-owner');
     assert.strictEqual(bothRt.graphNavigation.promptPath, graphPrompt);
 
     const bothOut = runSessionStart(ws, stOnlyEnv);
@@ -372,6 +390,25 @@ test('environment-validated lazy-load and clean opt-out for SlopTimize and Graph
     assert.strictEqual(bothCtx.includes(home), false, 'session-start must never leak raw local home paths');
     const bothTokens = Math.ceil(Buffer.byteLength(bothOut, 'utf8') / 3.5);
     assert.ok(bothTokens <= 1100, `solo session-start with both tools active must stay <= 1100t (got ${bothTokens}t)`);
+
+    // 4b. CrewFlashMob claims $CREW_CONFIG_DIR/graph-owner.json -> RainMaker yields writes and delegates refresh
+    fs.writeFileSync(
+      path.join(crewDir, 'graph-owner.json'),
+      JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob', binary: 'crew-graph', storePath: '.crew/graph.json' }),
+      'utf8'
+    );
+    const ownedRt = resolveToolingRuntime(ws, stOnlyEnv);
+    assert.strictEqual(ownedRt.graphNavigation.active, true);
+    assert.strictEqual(ownedRt.graphNavigation.ownedByFlashmob, true);
+    assert.strictEqual(ownedRt.graphNavigation.canWriteGraph, false);
+    assert.strictEqual(ownedRt.graphNavigation.graphOwner, 'crew-flashmob');
+    assert.strictEqual(ownedRt.graphNavigation.refreshCommand, 'crew-flashmob graph refresh');
+    const ownedOut = runSessionStart(ws, stOnlyEnv);
+    const ownedCtx = JSON.parse(ownedOut).hookSpecificOutput.additionalContext;
+    assert.ok(ownedCtx.includes('CrewFlashMob owns .crew/graph.json'));
+    assert.ok(ownedCtx.includes('crew-flashmob graph refresh'));
+    assert.strictEqual(ownedCtx.includes(home), false);
+    fs.rmSync(path.join(crewDir, 'graph-owner.json'), { force: true });
 
     // 5. Clean opt-out via persisted config (`--no-sloptimize` / `--no-graph-nav`)
     installer.persistToolingConfig({
@@ -460,6 +497,7 @@ test('zero eager full-guide prompt bloat and zero hardcoded local paths in commi
     ])
   );
 
+  const privateRgfUrl = 'openasocket/' + 'rustygraphify';
   for (const rel of filesToScan) {
     if (binaryExtRe.test(rel)) continue;
     const abs = p(rel);
@@ -467,19 +505,30 @@ test('zero eager full-guide prompt bloat and zero hardcoded local paths in commi
     const text = fs.readFileSync(abs, 'utf8');
     assert.strictEqual(localHomeRe.test(text), false, `${rel} must not contain hardcoded local home directory paths`);
     assert.strictEqual(text.includes(workspaceMarker), false, `${rel} must not contain local workspace paths`);
+    assert.strictEqual(text.toLowerCase().includes(privateRgfUrl), false, `${rel} must not leak private ${privateRgfUrl} URL`);
   }
 });
 
-test('.gitignore protects /rustygraphify-out/, /.sloptimize/, and .crew/flashmob/', () => {
+test('.gitignore protects /.crew/graph.json, /.propellerhead-graph/, /rustygraphify-out/, /.sloptimize/, and .crew/flashmob/', () => {
   assert.strictEqual(fs.existsSync(p('.gitignore')), true, '.gitignore must exist at repo root');
   const gitignore = readText('.gitignore');
+  assert.match(gitignore, /^\/\.crew\/graph\.json$/m, '.gitignore must protect /.crew/graph.json');
+  assert.match(gitignore, /^\/\.propellerhead-graph\/?$/m, '.gitignore must protect /.propellerhead-graph/');
   assert.match(gitignore, /^\/rustygraphify-out\/?$/m, '.gitignore must protect /rustygraphify-out/');
   assert.match(gitignore, /^\/\.sloptimize\/?$/m, '.gitignore must protect /.sloptimize/');
   assert.match(gitignore, /^\.crew\/flashmob\/?$/m, '.gitignore must protect .crew/flashmob/');
 
   const ignored = execFileSync(
     'git',
-    ['check-ignore', '--no-index', 'rustygraphify-out/graph.json', '.sloptimize/state.json', '.crew/flashmob/audit/board.md'],
+    [
+      'check-ignore',
+      '--no-index',
+      '.crew/graph.json',
+      '.propellerhead-graph/graph.json',
+      'rustygraphify-out/graph.json',
+      '.sloptimize/state.json',
+      '.crew/flashmob/audit/board.md',
+    ],
     {
       cwd: ROOT,
       encoding: 'utf8',
@@ -488,6 +537,8 @@ test('.gitignore protects /rustygraphify-out/, /.sloptimize/, and .crew/flashmob
     .trim()
     .split(/\r?\n/);
   assert.deepStrictEqual(ignored, [
+    '.crew/graph.json',
+    '.propellerhead-graph/graph.json',
     'rustygraphify-out/graph.json',
     '.sloptimize/state.json',
     '.crew/flashmob/audit/board.md',

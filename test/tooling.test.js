@@ -91,7 +91,7 @@ function runSessionStart(cwd, env, sessionId = 'TOOLING-STANDBY-TEST') {
   return res.stdout;
 }
 
-test('zero-byte standby output when st and rustygraphify are absent or disabled, plus hooks/lib parity', () => {
+test('zero-byte standby output when st and crew-graph are absent or disabled, plus hooks/lib parity', () => {
   withTempDirs((makeTmp) => {
     const ws = makeTmp('rm-tooling-ws-');
     const binDir = makeTmp('rm-tooling-bin-');
@@ -99,6 +99,7 @@ test('zero-byte standby output when st and rustygraphify are absent or disabled,
 
     // 1. Both absent (empty PATH, no local graph): 0 bytes from formatToolingContext and standby SessionStart
     assert.strictEqual(tooling.findExecutableOnPath('st', baseEnv), null);
+    assert.strictEqual(tooling.findCrewGraphExecutable(baseEnv), null);
     assert.strictEqual(tooling.findExecutableOnPath('rustygraphify', baseEnv), null);
 
     const absentRt = tooling.resolveToolingRuntime(ws, baseEnv);
@@ -112,6 +113,8 @@ test('zero-byte standby output when st and rustygraphify are absent or disabled,
     assert.strictEqual(absentRt.graphNavigation.mode, 'auto');
     assert.strictEqual(absentRt.graphNavigation.active, false);
     assert.strictEqual(absentRt.graphNavigation.disabled, false);
+    assert.strictEqual(absentRt.graphNavigation.hasCrewGraph, false);
+    assert.strictEqual(absentRt.graphNavigation.ownedByFlashmob, false);
     assert.strictEqual(absentRt.graphNavigation.promptPath, null);
     assert.strictEqual(absentRt.graphNavigation.reason, 'unconfigured');
 
@@ -125,9 +128,9 @@ test('zero-byte standby output when st and rustygraphify are absent or disabled,
 
     // 2. Fake binaries + local graph present, but disabled via modes and ST_DISABLED=1 -> standby SessionStart still emits 0 bytes
     makeFakeExecutable(binDir, 'st');
-    makeFakeExecutable(binDir, 'rustygraphify');
-    fs.mkdirSync(path.join(ws, 'rustygraphify-out'), { recursive: true });
-    fs.writeFileSync(path.join(ws, 'rustygraphify-out', 'graph.json'), '{}', 'utf8');
+    makeFakeExecutable(binDir, 'crew-graph');
+    fs.mkdirSync(path.join(ws, '.crew'), { recursive: true });
+    fs.writeFileSync(path.join(ws, '.crew', 'graph.json'), '{}', 'utf8');
 
     const disabledEnv = {
       ...baseEnv,
@@ -166,6 +169,10 @@ test('zero-byte standby output when st and rustygraphify are absent or disabled,
       'normalizeToolingMode',
       'rainmakerConfigPath',
       'findExecutableOnPath',
+      'findCrewGraphExecutable',
+      'readGraphOwner',
+      'probeLocalGraphFile',
+      'resolveGraphOwnership',
       'readToolingConfig',
       'resolveToolingRuntime',
       'formatToolingContext',
@@ -390,10 +397,10 @@ test('symlinked config/prompt refusal via lib/fs-safe.js, PATH validation, and z
     assert.strictEqual(cfgWithSymPrompt.sloptimizePromptPath, null);
     assert.strictEqual(cfgWithSymPrompt.graphNavigationPromptPath, null);
 
-    // 5. Symlinked rustygraphify-out/graph.json or symlinked rustygraphify-out/ directory does not activate Graph Nav
+    // 5. Symlinked graph files (.crew/graph.json, .propellerhead-graph/graph.json, rustygraphify-out/graph.json) & graph-owner.json fail closed
     const ws = makeTmp('rm-tooling-graph-ws-');
     const binDir = makeTmp('rm-tooling-graph-bin-');
-    makeFakeExecutable(binDir, 'rustygraphify');
+    makeFakeExecutable(binDir, 'crew-graph');
     const nonExecBin = makeFakeExecutable(binDir, 'st', { executable: false });
     if (process.platform !== 'win32') {
       assert.strictEqual(tooling.findExecutableOnPath('st', { PATH: binDir }), null);
@@ -401,17 +408,27 @@ test('symlinked config/prompt refusal via lib/fs-safe.js, PATH validation, and z
     }
     // Reject path-traversal or slash-containing binary names
     assert.strictEqual(tooling.findExecutableOnPath('../st', { PATH: binDir }), null);
-    assert.strictEqual(tooling.findExecutableOnPath('sub/rustygraphify', { PATH: binDir }), null);
-    assert.strictEqual(tooling.findExecutableOnPath('sub\\rustygraphify', { PATH: binDir }), null);
+    assert.strictEqual(tooling.findExecutableOnPath('sub/crew-graph', { PATH: binDir }), null);
+    assert.strictEqual(tooling.findExecutableOnPath('sub\\crew-graph', { PATH: binDir }), null);
 
     const targetGraph = path.join(decoyDir, 'graph.json');
     fs.writeFileSync(targetGraph, '{}', 'utf8');
-    fs.mkdirSync(path.join(ws, 'rustygraphify-out'), { recursive: true });
-    fs.symlinkSync(targetGraph, path.join(ws, 'rustygraphify-out', 'graph.json'), 'file');
+    fs.mkdirSync(path.join(ws, '.crew'), { recursive: true });
+    fs.symlinkSync(targetGraph, path.join(ws, '.crew', 'graph.json'), 'file');
 
     const symGraphRt = tooling.resolveToolingRuntime(ws, { ...env4, PATH: binDir });
     assert.strictEqual(symGraphRt.graphNavigation.hasLocalGraph, false);
     assert.strictEqual(symGraphRt.graphNavigation.active, false);
+
+    // Symlinked graph-owner.json is refused fail-closed
+    const decoyOwner = path.join(decoyDir, 'graph-owner.json');
+    fs.writeFileSync(decoyOwner, JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob' }), 'utf8');
+    const { crewDir: crew4, env: envOwnerSym } = makeIsolatedEnv(makeTmp);
+    fs.symlinkSync(decoyOwner, path.join(crew4, 'graph-owner.json'), 'file');
+    const symOwner = tooling.readGraphOwner(envOwnerSym);
+    assert.strictEqual(symOwner.symlinkRejected, true);
+    assert.strictEqual(symOwner.ownedByFlashmob, false);
+    assert.throws(() => tooling.readGraphOwner(envOwnerSym, { strict: true }), /Refusing symlinked/);
 
     // 6. Zero shell / child_process / network invocation (static & dynamic guard)
     const source = fs.readFileSync(path.join(ROOT, 'hooks', 'tooling.js'), 'utf8');
@@ -433,7 +450,11 @@ test('symlinked config/prompt refusal via lib/fs-safe.js, PATH validation, and z
       };
     }
     try {
-      tooling.findExecutableOnPath('rustygraphify', { PATH: binDir });
+      tooling.findExecutableOnPath('crew-graph', { PATH: binDir });
+      tooling.findCrewGraphExecutable({ ...env4, PATH: binDir });
+      tooling.readGraphOwner(env4);
+      tooling.probeLocalGraphFile(ws);
+      tooling.resolveGraphOwnership(ws, env4);
       tooling.readToolingConfig(env4);
       tooling.resolveToolingOptions({ env: env4 });
       tooling.persistToolingConfig({ env: env4, sloptimizeMode: 'auto', graphNavigationMode: 'auto' });
@@ -444,5 +465,90 @@ test('symlinked config/prompt refusal via lib/fs-safe.js, PATH validation, and z
         childProcess[key] = originals[key];
       }
     }
+  });
+});
+
+test('graph discovery precedence (.crew/graph.json -> .propellerhead-graph/graph.json -> rustygraphify-out/graph.json) and Option A ownership deferral', () => {
+  withTempDirs((makeTmp) => {
+    const ws = makeTmp('rm-prec-ws-');
+    const binDir = makeTmp('rm-prec-bin-');
+    const { crewDir, env } = makeIsolatedEnv(makeTmp);
+    makeFakeExecutable(binDir, 'crew-graph');
+    const activeEnv = { ...env, PATH: binDir };
+
+    // 1. Legacy rustygraphify-out/graph.json fallback
+    fs.mkdirSync(path.join(ws, 'rustygraphify-out'), { recursive: true });
+    fs.writeFileSync(path.join(ws, 'rustygraphify-out', 'graph.json'), '{}', 'utf8');
+    let probe = tooling.probeLocalGraphFile(ws);
+    assert.strictEqual(probe.exists, true);
+    assert.strictEqual(probe.relPath, 'rustygraphify-out/graph.json');
+    assert.strictEqual(probe.source, 'rustygraphify');
+    assert.strictEqual(probe.legacy, true);
+
+    // 2. Legacy .propellerhead-graph/graph.json overrides rustygraphify-out/graph.json
+    fs.mkdirSync(path.join(ws, '.propellerhead-graph'), { recursive: true });
+    fs.writeFileSync(
+      path.join(ws, '.propellerhead-graph', 'graph.json'),
+      JSON.stringify({
+        schema: 'propellerhead.code-graph.v1',
+        nodes: [{ id: 'n1', file: 'a.js' }],
+        edges: [{ from: 'a.js', to: 'b.js' }],
+      }),
+      'utf8'
+    );
+    probe = tooling.probeLocalGraphFile(ws);
+    assert.strictEqual(probe.relPath, '.propellerhead-graph/graph.json');
+    assert.strictEqual(probe.source, 'propeller-graph');
+    assert.strictEqual(probe.schema, 'propellerhead.code-graph.v1');
+    assert.strictEqual(probe.legacy, true);
+
+    // 3. Canonical .crew/graph.json overrides both legacy paths; solo owner defaults to rainmaker
+    fs.mkdirSync(path.join(ws, '.crew'), { recursive: true });
+    fs.writeFileSync(
+      path.join(ws, '.crew', 'graph.json'),
+      JSON.stringify({
+        schema: 'crew.code-graph.v1',
+        owner: 'rainmaker',
+        nodes: [{ id: 'n1', file: 'a.js' }],
+        edges: [{ from: 'a.js', to: 'b.js' }],
+      }),
+      'utf8'
+    );
+    let rt = tooling.resolveToolingRuntime(ws, activeEnv);
+    assert.strictEqual(rt.graphNavigation.localGraphPath, '.crew/graph.json');
+    assert.strictEqual(rt.graphNavigation.localGraphSource, 'crew-graph');
+    assert.strictEqual(rt.graphNavigation.ownedByFlashmob, false);
+    assert.strictEqual(rt.graphNavigation.canWriteGraph, true);
+    assert.strictEqual(rt.graphNavigation.graphOwner, 'rainmaker');
+    assert.strictEqual(rt.graphNavigation.refreshCommand, 'crew-graph build --json --owner rainmaker --respect-owner');
+
+    // 4. Local .crew/graph.json owner="crew-flashmob" triggers read-only deferral even without global graph-owner.json
+    fs.writeFileSync(
+      path.join(ws, '.crew', 'graph.json'),
+      JSON.stringify({ schema: 'crew.code-graph.v1', owner: 'crew-flashmob' }),
+      'utf8'
+    );
+    rt = tooling.resolveToolingRuntime(ws, activeEnv);
+    assert.strictEqual(rt.graphNavigation.ownedByFlashmob, true);
+    assert.strictEqual(rt.graphNavigation.canWriteGraph, false);
+    assert.strictEqual(rt.graphNavigation.graphOwner, 'crew-flashmob');
+    assert.strictEqual(rt.graphNavigation.refreshCommand, 'crew-flashmob graph refresh');
+
+    // 5. Global $CREW_CONFIG_DIR/graph-owner.json owner="crew-flashmob" triggers deferral regardless of local graph owner
+    fs.writeFileSync(
+      path.join(ws, '.crew', 'graph.json'),
+      JSON.stringify({ schema: 'crew.code-graph.v1', owner: 'rainmaker' }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(crewDir, 'graph-owner.json'),
+      JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob' }),
+      'utf8'
+    );
+    rt = tooling.resolveToolingRuntime(ws, activeEnv);
+    assert.strictEqual(rt.graphNavigation.ownedByFlashmob, true);
+    assert.strictEqual(rt.graphNavigation.canWriteGraph, false);
+    assert.strictEqual(rt.graphNavigation.refreshCommand, 'crew-flashmob graph refresh');
+    assert.ok(tooling.formatToolingContext(ws, activeEnv).includes('CrewFlashMob owns .crew/graph.json'));
   });
 });

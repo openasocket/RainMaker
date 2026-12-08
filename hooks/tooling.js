@@ -1,6 +1,8 @@
 'use strict';
 // RainMaker configurable tri-state (auto | enabled | disabled) tooling policy
-// for SlopTimize (st) and RustyGraphify graph navigation.
+// for SlopTimize (st) and CrewGraph (crew-graph) graph navigation,
+// with Option A ownership handoff to CrewFlashMob and read-only legacy fallback
+// to propeller-graph (.propellerhead-graph/graph.json) and rustygraphify (rustygraphify-out/graph.json).
 // Zero external npm deps, < 1 ms pure filesystem/PATH checks via lib/fs-safe.js,
 // zero shell execution, zero network calls, and 0 bytes emitted on standby.
 
@@ -21,6 +23,35 @@ const VALID_TOOLING_MODE_SET = new Set(VALID_TOOLING_MODES);
 const MAX_CONFIG_BYTES = 32768;
 const MAX_REGISTRY_BYTES = 524288;
 const MAX_TOOLING_JSON_BYTES = 524288;
+
+const FLASHMOB_OWNER = 'crew-flashmob';
+const RAINMAKER_OWNER = 'rainmaker';
+const CREW_GRAPH_BINARY = 'crew-graph';
+const CREW_GRAPH_REPO_URL = 'https://github.com/openasocket/crew-graph';
+const CREW_GRAPH_STORE_REL = '.crew/graph.json';
+const MAX_GRAPH_OWNER_BYTES = 16384;
+const MAX_GRAPH_META_BYTES = 8 * 1024 * 1024;
+const OWNER_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const LOCAL_GRAPH_CANDIDATES = Object.freeze([
+  Object.freeze({
+    relPath: '.crew/graph.json',
+    parts: Object.freeze(['.crew', 'graph.json']),
+    source: 'crew-graph',
+    legacy: false,
+  }),
+  Object.freeze({
+    relPath: '.propellerhead-graph/graph.json',
+    parts: Object.freeze(['.propellerhead-graph', 'graph.json']),
+    source: 'propeller-graph',
+    legacy: true,
+  }),
+  Object.freeze({
+    relPath: 'rustygraphify-out/graph.json',
+    parts: Object.freeze(['rustygraphify-out', 'graph.json']),
+    source: 'rustygraphify',
+    legacy: true,
+  }),
+]);
 
 function configBase(env = process.env) {
   const safeEnv = env || process.env;
@@ -104,6 +135,198 @@ function findExecutableOnPath(binaryName, env = process.env) {
     }
   }
   return null;
+}
+
+function readGraphOwner(env = process.env, options = {}) {
+  const safeEnv = env || process.env;
+  const ownerPath = path.join(crewConfigDir(safeEnv), 'graph-owner.json');
+  const defaultMissing = {
+    exists: false,
+    owner: null,
+    ownedByFlashmob: false,
+    version: null,
+    binary: CREW_GRAPH_BINARY,
+    storePath: CREW_GRAPH_STORE_REL,
+    repoUrl: CREW_GRAPH_REPO_URL,
+    symlinkRejected: false,
+    ownerFile: '$CREW_CONFIG_DIR/graph-owner.json',
+  };
+
+  let st;
+  try {
+    assertNoAncestorSymlinks(ownerPath, 'graph-owner.json');
+    st = assertNotSymlinkIfExists(ownerPath, 'graph-owner.json');
+  } catch (err) {
+    if (options.strict) throw err;
+    return {
+      ...defaultMissing,
+      symlinkRejected: Boolean(err && /Refusing symlinked/.test(err.message)),
+    };
+  }
+
+  if (!st || !st.isFile()) {
+    return defaultMissing;
+  }
+
+  let parsed = null;
+  try {
+    parsed = readPlainJsonObjectBounded(ownerPath, MAX_GRAPH_OWNER_BYTES, 'graph-owner.json');
+  } catch {
+    return {
+      ...defaultMissing,
+      exists: true,
+      invalid: true,
+    };
+  }
+
+  const owner = typeof parsed.owner === 'string' && OWNER_ID_RE.test(parsed.owner.trim())
+    ? parsed.owner.trim()
+    : null;
+  return {
+    exists: true,
+    owner,
+    ownedByFlashmob: owner === FLASHMOB_OWNER,
+    version: typeof parsed.version === 'string' ? parsed.version : null,
+    binary: typeof parsed.binary === 'string' ? parsed.binary : CREW_GRAPH_BINARY,
+    storePath: typeof parsed.storePath === 'string' ? parsed.storePath : CREW_GRAPH_STORE_REL,
+    repoUrl: typeof parsed.repoUrl === 'string' ? parsed.repoUrl : CREW_GRAPH_REPO_URL,
+    symlinkRejected: false,
+    ownerFile: '$CREW_CONFIG_DIR/graph-owner.json',
+  };
+}
+
+function isRegularExecutableNoSymlink(candidatePath) {
+  if (typeof candidatePath !== 'string' || !candidatePath.trim() || /[\r\n\0]/.test(candidatePath)) {
+    return false;
+  }
+  try {
+    const resolved = assertNoAncestorSymlinks(candidatePath, 'crew-graph binary');
+    const st = fs.lstatSync(resolved);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    if (process.platform !== 'win32') {
+      fs.accessSync(resolved, fs.constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findCrewGraphExecutable(env = process.env, options = {}) {
+  const safeEnv = env || process.env;
+  const fromPath = findExecutableOnPath(CREW_GRAPH_BINARY, safeEnv);
+  if (fromPath) return fromPath;
+  if (options.includeDefaultDirs === false) return null;
+
+  const home = safeEnv.HOME || safeEnv.USERPROFILE || os.homedir();
+  const extraDirs = [path.join(crewConfigDir(safeEnv), 'bin')];
+  if (home) {
+    extraDirs.push(path.join(home, '.local', 'bin'), path.join(home, '.cargo', 'bin'));
+  }
+  const names = process.platform === 'win32'
+    ? [`${CREW_GRAPH_BINARY}.exe`, CREW_GRAPH_BINARY]
+    : [CREW_GRAPH_BINARY];
+
+  for (const dir of extraDirs) {
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (isRegularExecutableNoSymlink(candidate)) {
+        return path.resolve(candidate);
+      }
+    }
+  }
+  return null;
+}
+
+function probeLocalGraphFile(cwd = process.cwd()) {
+  const resolvedCwd = path.resolve(cwd || process.cwd());
+  const emptyResult = {
+    exists: false,
+    path: null,
+    relPath: null,
+    source: null,
+    legacy: false,
+    owner: null,
+    schema: null,
+    symlinkRejected: false,
+  };
+
+  for (const cand of LOCAL_GRAPH_CANDIDATES) {
+    const candidatePath = path.join(resolvedCwd, ...cand.parts);
+    let st;
+    try {
+      assertNoAncestorSymlinks(candidatePath, 'graph file', resolvedCwd);
+      st = fs.lstatSync(candidatePath);
+    } catch (err) {
+      if (err && /Refusing symlinked/.test(err.message)) {
+        return { ...emptyResult, symlinkRejected: true };
+      }
+      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        continue;
+      }
+      continue;
+    }
+
+    if (st.isSymbolicLink()) {
+      return { ...emptyResult, symlinkRejected: true };
+    }
+    if (!st.isFile()) {
+      continue;
+    }
+
+    let owner = null;
+    let schema = null;
+    if (st.size > 0 && st.size <= MAX_GRAPH_META_BYTES) {
+      try {
+        const parsed = readPlainJsonObjectBounded(candidatePath, MAX_GRAPH_META_BYTES, 'graph file', resolvedCwd);
+        if (cand.relPath === CREW_GRAPH_STORE_REL && typeof parsed.owner === 'string' && OWNER_ID_RE.test(parsed.owner.trim())) {
+          owner = parsed.owner.trim();
+        }
+        if (typeof parsed.schema === 'string') {
+          schema = parsed.schema;
+        }
+      } catch {
+        // Ignore invalid/unreadable metadata; existence as a regular file still activates read-only fallback
+      }
+    }
+
+    return {
+      exists: true,
+      path: candidatePath,
+      relPath: cand.relPath,
+      source: cand.source,
+      legacy: cand.legacy,
+      owner,
+      schema,
+      symlinkRejected: false,
+    };
+  }
+
+  return emptyResult;
+}
+
+function resolveGraphOwnership(cwd = process.cwd(), env = process.env) {
+  const safeEnv = env || process.env;
+  const targetCwd = cwd || process.cwd();
+  const globalOwner = readGraphOwner(safeEnv);
+  const localGraph = probeLocalGraphFile(targetCwd);
+  const ownedByFlashmob = Boolean(globalOwner.ownedByFlashmob || localGraph.owner === FLASHMOB_OWNER);
+  const effectiveOwner = ownedByFlashmob
+    ? FLASHMOB_OWNER
+    : (globalOwner.owner || localGraph.owner || RAINMAKER_OWNER);
+  const canWrite = !ownedByFlashmob;
+  const buildCommand = ownedByFlashmob
+    ? 'crew-flashmob graph refresh'
+    : 'crew-graph build --json --owner rainmaker --respect-owner';
+
+  return {
+    ownedByFlashmob,
+    effectiveOwner,
+    canWrite,
+    buildCommand,
+    globalOwner,
+    localGraph,
+  };
 }
 
 function readPersistedToolingConfig(env = process.env) {
@@ -279,18 +502,12 @@ function resolveToolingRuntime(cwd = process.cwd(), env = process.env) {
   const targetCwd = cwd || process.cwd();
   const cfg = readToolingConfig(safeEnv);
   const stBin = findExecutableOnPath('st', safeEnv);
+  const cgBin = findCrewGraphExecutable(safeEnv);
+  const pgBin = findExecutableOnPath('propeller-graph', safeEnv);
   const rgfBin = findExecutableOnPath('rustygraphify', safeEnv);
 
-  let hasLocalGraph = false;
-  try {
-    const resolvedCwd = path.resolve(targetCwd);
-    const graphPath = path.join(resolvedCwd, 'rustygraphify-out', 'graph.json');
-    assertNoAncestorSymlinks(graphPath, 'graph file', resolvedCwd);
-    const graphSt = fs.lstatSync(graphPath);
-    hasLocalGraph = !graphSt.isSymbolicLink() && graphSt.isFile();
-  } catch {
-    hasLocalGraph = false;
-  }
+  const ownership = resolveGraphOwnership(targetCwd, safeEnv);
+  const hasLocalGraph = ownership.localGraph.exists;
   const hasSlopServer = Boolean(String(safeEnv.SLOP_SERVER_URL || '').trim());
 
   let sloptimize;
@@ -341,16 +558,28 @@ function resolveToolingRuntime(cwd = process.cwd(), env = process.env) {
     };
   }
 
+  const commonGraphFields = {
+    hasSt: Boolean(stBin),
+    hasCrewGraph: Boolean(cgBin),
+    hasPropellerGraph: Boolean(pgBin),
+    hasRustyGraphify: Boolean(rgfBin),
+    hasLocalGraph,
+    localGraphPath: ownership.localGraph.relPath,
+    localGraphSource: ownership.localGraph.source,
+    graphOwner: ownership.effectiveOwner,
+    ownedByFlashmob: ownership.ownedByFlashmob,
+    canWriteGraph: ownership.canWrite,
+    refreshCommand: ownership.buildCommand,
+    hasSlopServer,
+  };
+
   let graphNavigation;
   if (String(safeEnv.CREW_GRAPH_NAVIGATION_ENABLED || '').trim() === '0' || cfg.graphNavigation === 'disabled') {
     graphNavigation = {
       mode: 'disabled',
       active: false,
       disabled: true,
-      hasSt: Boolean(stBin),
-      hasRustyGraphify: Boolean(rgfBin),
-      hasLocalGraph,
-      hasSlopServer,
+      ...commonGraphFields,
       promptPath: null,
       reason: 'disabled',
     };
@@ -359,23 +588,18 @@ function resolveToolingRuntime(cwd = process.cwd(), env = process.env) {
       mode: cfg.graphNavigation,
       active: true,
       disabled: false,
-      hasSt: Boolean(stBin),
-      hasRustyGraphify: Boolean(rgfBin),
-      hasLocalGraph,
-      hasSlopServer,
+      ...commonGraphFields,
       promptPath: sanitizeRegularPromptFile(cfg.graphNavigationPromptPath),
       reason: 'crew-enabled',
     };
   } else {
-    const active = (Boolean(stBin) || Boolean(rgfBin)) && (hasLocalGraph || hasSlopServer);
+    const hasGraphBinary = Boolean(stBin) || Boolean(cgBin) || Boolean(pgBin) || Boolean(rgfBin);
+    const active = hasGraphBinary && (hasLocalGraph || hasSlopServer);
     graphNavigation = {
       mode: cfg.graphNavigation,
       active,
       disabled: false,
-      hasSt: Boolean(stBin),
-      hasRustyGraphify: Boolean(rgfBin),
-      hasLocalGraph,
-      hasSlopServer,
+      ...commonGraphFields,
       promptPath: active ? sanitizeRegularPromptFile(cfg.graphNavigationPromptPath) : null,
       reason: active ? 'verified-repo-graph' : 'unconfigured',
     };
@@ -397,7 +621,11 @@ function formatToolingContext(cwd = process.cwd(), env = process.env) {
   if (runtime.graphNavigation.disabled) {
     clauses.push('Graph Nav disabled (ordinary reads/rg)');
   } else if (runtime.graphNavigation.active) {
-    clauses.push('Graph Nav active (lazy-load `$CREW_GRAPH_NAVIGATION_PROMPT` / `prompts/graph-navigation.md`)');
+    if (runtime.graphNavigation.ownedByFlashmob) {
+      clauses.push('Graph Nav active (read-only; CrewFlashMob owns .crew/graph.json — refresh via `crew-flashmob graph refresh`; lazy-load `$CREW_GRAPH_NAVIGATION_PROMPT` / `prompts/graph-navigation.md`)');
+    } else {
+      clauses.push('Graph Nav active (lazy-load `$CREW_GRAPH_NAVIGATION_PROMPT` / `prompts/graph-navigation.md`)');
+    }
   }
 
   return clauses.length ? `Tooling: ${clauses.join('; ')}.` : '';
@@ -409,6 +637,15 @@ module.exports = {
   MAX_CONFIG_BYTES,
   MAX_REGISTRY_BYTES,
   MAX_TOOLING_JSON_BYTES,
+  FLASHMOB_OWNER,
+  RAINMAKER_OWNER,
+  CREW_GRAPH_BINARY,
+  CREW_GRAPH_REPO_URL,
+  CREW_GRAPH_STORE_REL,
+  MAX_GRAPH_OWNER_BYTES,
+  MAX_GRAPH_META_BYTES,
+  OWNER_ID_RE,
+  LOCAL_GRAPH_CANDIDATES,
   configBase,
   crewConfigDir,
   rainmakerConfigPath,
@@ -417,6 +654,10 @@ module.exports = {
   readRegularJsonBounded,
   sanitizeRegularPromptFile,
   findExecutableOnPath,
+  findCrewGraphExecutable,
+  readGraphOwner,
+  probeLocalGraphFile,
+  resolveGraphOwnership,
   readPersistedToolingConfig,
   readCrewRegistryTooling,
   readToolingConfig,
