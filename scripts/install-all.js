@@ -108,9 +108,9 @@ const MAX_REGISTRY_BYTES = 524288;
 function readCurrentVersion() {
   try {
     const pkg = readPlainJsonObjectBounded(path.join(ROOT, 'package.json'), 65536, 'package.json');
-    return (typeof pkg.version === 'string' && pkg.version) || '0.2.1';
+    return (typeof pkg.version === 'string' && pkg.version) || '0.2.2';
   } catch {
-    return '0.2.1';
+    return '0.2.2';
   }
 }
 
