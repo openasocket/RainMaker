@@ -17,6 +17,7 @@ const {
 } = require('./ensemble');
 const { readLedger, formatLedgerContext, syncTelemetryWorkspace } = require('./ledger');
 const { buildMemoryInjection } = require('./memory');
+const { maybeSpawnBackgroundUpdateCheck } = require('../lib/auto-update');
 
 function buildFullRainmakerContext(input = {}, env = process.env, ensembleInfoOverride = null, levelOverride = null) {
   const safeInput = input || {};
@@ -54,6 +55,9 @@ module.exports = { buildFullRainmakerContext, buildFullContext: buildFullRainmak
 if (require.main === module) {
   (async () => {
     const input = await readInput();
+    try {
+      maybeSpawnBackgroundUpdateCheck({ env: process.env });
+    } catch { /* best-effort: never block SessionStart or emit stdout */ }
     const sessionId = input.session_id || input.sessionId || '';
     const cwd = input.cwd || process.cwd();
     const act = _act.resolveActivation('rainmaker', sessionId, process.env, {

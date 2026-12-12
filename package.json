@@ -1,6 +1,6 @@
 {
   "name": "rainmaker",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "description": "The smallest scope that delivers measurable user and business value, cuts 80% of speculative ceremony, and holds engineering spend accountable to verified outcomes.",
   "license": "AGPL-3.0-only",
@@ -17,7 +17,8 @@
     "sync": "node scripts/install-all.js",
     "install:all": "node scripts/install-all.js",
     "rainmaker:check-tools": "node scripts/install-tools.js --check",
-    "rainmaker:install-tools": "node scripts/install-tools.js"
+    "rainmaker:install-tools": "node scripts/install-tools.js",
+    "rainmaker:update": "node lib/auto-update.js"
   },
   "files": [
     "AGENTS.md",
