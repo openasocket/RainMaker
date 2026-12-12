@@ -544,3 +544,84 @@ test('Value Valentino is the default persona and default hero/logo/badge/seal/ic
   assert.ok(bytesEqual('favicon.ico', 'assets/icons/valentino-favicon.ico'), 'favicon.ico must match assets/icons/valentino-favicon.ico');
   assert.strictEqual(bytesEqual('favicon.ico', 'assets/icons/valentina-favicon.ico'), false, 'default favicon.ico must differ from alter-ego valentina-favicon.ico');
 });
+
+test('CrewFlashMob v0.8.8 fleet turn-cap alignment and zero soft tool-call caps', () => {
+  const CREWFLASHMOB_HARD_MAX = 500;
+  const CREWFLASHMOB_VERIFIER_FLOOR = 350;
+
+  const listRelFiles = (dirRel, ext) => {
+    const dirAbs = p(dirRel);
+    if (!fs.existsSync(dirAbs)) return [];
+    const out = [];
+    for (const ent of fs.readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const rel = path.posix.join(dirRel, ent.name);
+      if (ent.isDirectory()) {
+        out.push(...listRelFiles(rel, ext));
+      } else if (ent.isFile() && (!ext || ent.name.endsWith(ext))) {
+        out.push(rel);
+      }
+    }
+    return out;
+  };
+
+  const agentFiles = listRelFiles('agents', '.md');
+  assert.ok(agentFiles.includes('agents/rainmaker.md'), 'agents/rainmaker.md must exist');
+
+  for (const rel of agentFiles) {
+    const raw = readText(rel);
+    const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    assert.ok(fmMatch, `${rel} must have YAML frontmatter`);
+    const fm = fmMatch[1];
+    const turnsMatch = fm.match(/^max_?turns:\s*(\d+)\s*$/im);
+    assert.ok(turnsMatch, `${rel} frontmatter must declare an integer maxTurns/max_turns`);
+    const maxTurns = Number.parseInt(turnsMatch[1], 10);
+    assert.ok(Number.isInteger(maxTurns) && maxTurns > 0, `${rel} maxTurns must be a positive integer`);
+
+    const isVerifier = /(?:auditor|verifier|reviewer|checker)\.md$/i.test(path.basename(rel));
+    const requiredFloor = isVerifier ? CREWFLASHMOB_VERIFIER_FLOOR : CREWFLASHMOB_HARD_MAX;
+    assert.ok(
+      maxTurns >= requiredFloor,
+      `${rel} maxTurns (${maxTurns}) must be >= CrewFlashMob floor (${requiredFloor})`
+    );
+  }
+
+  const skillFiles = listRelFiles('skills', '.md').filter((rel) => path.basename(rel) === 'SKILL.md');
+  const ruleFiles = listRelFiles('rules', '.mdc');
+  const jsFiles = [
+    ...listRelFiles('hooks', '.js'),
+    ...listRelFiles('engine', '.js'),
+    ...listRelFiles('scripts', '.js'),
+  ];
+
+  const turnCapScanFiles = [
+    ...agentFiles,
+    ...skillFiles,
+    ...ruleFiles,
+    'AGENTS.md',
+    'README.md',
+    'SPEC.md',
+    ...jsFiles,
+  ];
+  const turnCapLiteralRe = /\bmax_?turns\s*[:=]\s*(\d+)\b/gi;
+  for (const rel of turnCapScanFiles) {
+    const text = readText(rel);
+    for (const match of text.matchAll(turnCapLiteralRe)) {
+      const value = Number.parseInt(match[1], 10);
+      assert.ok(
+        value >= CREWFLASHMOB_VERIFIER_FLOOR,
+        `${rel} contains low turn cap "${match[0]}" (< ${CREWFLASHMOB_VERIFIER_FLOOR})`
+      );
+    }
+  }
+
+  const softToolCallRe1 = /\b(?:at most|no more than|maximum of|max|limited to|limit to|capped at|cap at)\s+\d+\s+tool[\s-]?calls?\b/i;
+  const softToolCallRe2 = /\b\d+\s+tool[\s-]?calls?\s+(?:max|limit|cap)\b/i;
+  for (const rel of [...agentFiles, ...skillFiles, ...ruleFiles, 'AGENTS.md']) {
+    const text = readText(rel);
+    assert.strictEqual(
+      softToolCallRe1.test(text) || softToolCallRe2.test(text),
+      false,
+      `${rel} must not contain soft tool-call caps`
+    );
+  }
+});

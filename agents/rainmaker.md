@@ -10,7 +10,7 @@ description: >
   .rainmaker.json, and hold token/engineering spend accountable to verified
   user outcomes.
 disallowedTools: Agent, Task, TeamCreate
-maxTurns: 30
+maxTurns: 500
 ---
 
 # RainMaker Subagent (`Value Val` — Value-Based Valentino / Valentina)
