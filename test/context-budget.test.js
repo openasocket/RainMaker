@@ -438,3 +438,47 @@ test('6. headless Chrome/CDP flags require mock-keychain + password-store=basic,
     assert.strictEqual(text.includes(workspaceMarker), false, `${rel} must not contain local workspace path`);
   }
 });
+
+test('7. skills/rainmaker/SKILL.md and AGENTS.md enforce <=480B standalone Micro-Spark hook with gate, triggers, format, and toggle', () => {
+  const MAX_MICROSPARK_BYTES = 480;
+  const requiredTokens = [
+    'CREW_MICROSPARK!=off/0/false',
+    'CREW_MICROSPARK_STANDALONE!=0/false',
+    '$CREW_CONFIG_DIR/microspark.json',
+    'crew-flashmob microspark persona-contract|toggle --persona rainmaker',
+    '0t skip',
+    'feature ideation',
+    'pricing/packaging',
+    'MVP cutline',
+    'prioritization',
+    'W1/W2',
+    'zero-tool check',
+    'SPARK_HYPOTHESIS | id=SPK-## | breaks=A#|none | target= | hypothesis= | check=',
+  ];
+
+  for (const rel of ['skills/rainmaker/SKILL.md', 'AGENTS.md']) {
+    const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const lines = content.split(/\r?\n/);
+    const graphIdx = lines.findIndex((l) => l.startsWith('- **Graph Nav:**'));
+    const sparkIdx = lines.findIndex((l) => l.startsWith('- **Micro-Spark:**'));
+
+    assert.notStrictEqual(graphIdx, -1, `${rel} missing Graph Nav bullet`);
+    assert.strictEqual(sparkIdx, graphIdx + 1, `${rel} Micro-Spark bullet must immediately follow Graph Nav`);
+
+    const sparkLine = lines[sparkIdx];
+    const sparkBytes = Buffer.byteLength(`${sparkLine}\n`, 'utf8');
+    assert.ok(sparkBytes <= MAX_MICROSPARK_BYTES, `${rel} Micro-Spark hook exceeds ${MAX_MICROSPARK_BYTES} bytes (${sparkBytes})`);
+
+    for (const token of requiredTokens) {
+      assert.ok(sparkLine.includes(token), `${rel} Micro-Spark hook missing required token: ${token}`);
+    }
+  }
+
+  const skillContent = fs.readFileSync(path.join(ROOT, 'skills', 'rainmaker', 'SKILL.md'), 'utf8');
+  const fmMatch = skillContent.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  assert.ok(fmMatch, 'skills/rainmaker/SKILL.md missing frontmatter');
+  assert.match(fmMatch[1], /^disable-model-invocation:\s*true$/m);
+  const descMatch = fmMatch[1].match(/^description:\s*"(.*)"$/m);
+  assert.ok(descMatch, 'skills/rainmaker/SKILL.md missing quoted description');
+  assert.ok(Buffer.byteLength(descMatch[1], 'utf8') <= MAX_DESC_BYTES);
+});
