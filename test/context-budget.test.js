@@ -441,44 +441,97 @@ test('6. headless Chrome/CDP flags require mock-keychain + password-store=basic,
 
 test('7. skills/rainmaker/SKILL.md and AGENTS.md enforce <=480B standalone Micro-Spark hook with gate, triggers, format, and toggle', () => {
   const MAX_MICROSPARK_BYTES = 480;
+  const MAX_RAINMAKER_SKILL_BYTES = 4096;
+  const expectedWhenClause = 'When: feature ideation, pricing/packaging, MVP cutline, prioritization (W1/W2).';
+  const expectedHowClause =
+    'How: 1 zero-tool check (unit of value; what disappears directly?) -> 1-3 `SPARK_HYPOTHESIS | id=SPK-## | breaks=A#|none | target= | hypothesis= | check=` on gap/test/cut.';
   const requiredTokens = [
+    // (a) Gate & zero-bloat skip conditions
     'CREW_MICROSPARK!=off/0/false',
     'CREW_MICROSPARK_STANDALONE!=0/false',
     '$CREW_CONFIG_DIR/microspark.json',
-    'crew-flashmob microspark persona-contract|toggle --persona rainmaker',
-    '0t skip',
+    '0t skip off/trivial/absent',
+    // (b) RainMaker standalone triggers (WHEN to use)
+    expectedWhenClause,
     'feature ideation',
     'pricing/packaging',
     'MVP cutline',
     'prioritization',
-    'W1/W2',
-    'zero-tool check',
-    'SPARK_HYPOTHESIS | id=SPK-## | breaks=A#|none | target= | hypothesis= | check=',
+    // (c) SPARK_HYPOTHESIS | format & toggle command (HOW to use)
+    'crew-flashmob microspark persona-contract|toggle --persona rainmaker',
+    '1 zero-tool check',
+    expectedHowClause,
+    'SPARK_HYPOTHESIS |',
+    'id=SPK-##',
+    'breaks=A#|none',
+    'target=',
+    'hypothesis=',
+    'check=',
+    // (d) Wave 1 & 2 eligibility
+    '(W1/W2)',
   ];
+
+  const sparkLines = {};
+  const fileContents = {};
 
   for (const rel of ['skills/rainmaker/SKILL.md', 'AGENTS.md']) {
     const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    fileContents[rel] = content;
     const lines = content.split(/\r?\n/);
-    const graphIdx = lines.findIndex((l) => l.startsWith('- **Graph Nav:**'));
-    const sparkIdx = lines.findIndex((l) => l.startsWith('- **Micro-Spark:**'));
 
+    const execIdx = lines.indexOf('## Execution Discipline');
+    const graphIdx = lines.findIndex((l) => l.startsWith('- **Graph Nav:**'));
+    const sparkIndices = lines.reduce((acc, l, idx) => (l.startsWith('- **Micro-Spark:**') ? [...acc, idx] : acc), []);
+    const levelsIdx = lines.indexOf('## Levels, Commits & Releases');
+
+    assert.notStrictEqual(execIdx, -1, `${rel} missing ## Execution Discipline section`);
     assert.notStrictEqual(graphIdx, -1, `${rel} missing Graph Nav bullet`);
+    assert.notStrictEqual(levelsIdx, -1, `${rel} missing ## Levels, Commits & Releases section`);
+    assert.strictEqual(sparkIndices.length, 1, `${rel} must contain exactly one - **Micro-Spark:** hook`);
+
+    const sparkIdx = sparkIndices[0];
+    assert.ok(sparkIdx > execIdx && sparkIdx < levelsIdx, `${rel} Micro-Spark hook must sit inside ## Execution Discipline`);
     assert.strictEqual(sparkIdx, graphIdx + 1, `${rel} Micro-Spark bullet must immediately follow Graph Nav`);
 
     const sparkLine = lines[sparkIdx];
+    sparkLines[rel] = sparkLine;
     const sparkBytes = Buffer.byteLength(`${sparkLine}\n`, 'utf8');
     assert.ok(sparkBytes <= MAX_MICROSPARK_BYTES, `${rel} Micro-Spark hook exceeds ${MAX_MICROSPARK_BYTES} bytes (${sparkBytes})`);
 
     for (const token of requiredTokens) {
       assert.ok(sparkLine.includes(token), `${rel} Micro-Spark hook missing required token: ${token}`);
     }
+    assert.strictEqual(/\bW3\b/.test(sparkLine), false, `${rel} Micro-Spark hook must restrict eligibility to W1/W2 (no W3)`);
   }
 
-  const skillContent = fs.readFileSync(path.join(ROOT, 'skills', 'rainmaker', 'SKILL.md'), 'utf8');
+  assert.strictEqual(
+    sparkLines['skills/rainmaker/SKILL.md'],
+    sparkLines['AGENTS.md'],
+    'Micro-Spark hook in skills/rainmaker/SKILL.md and AGENTS.md must be byte-for-byte identical'
+  );
+
+  // (e) SKILL.md / AGENTS.md byte & line budgets + frontmatter + openai.yaml guardrails
+  const skillContent = fileContents['skills/rainmaker/SKILL.md'];
+  const skillBytes = Buffer.byteLength(skillContent, 'utf8');
+  assert.ok(skillBytes <= MAX_PROMPT_BYTES, `skills/rainmaker/SKILL.md exceeds ${MAX_PROMPT_BYTES} bytes (${skillBytes})`);
+  assert.ok(skillBytes <= MAX_RAINMAKER_SKILL_BYTES, `skills/rainmaker/SKILL.md exceeds ${MAX_RAINMAKER_SKILL_BYTES}B solo budget (${skillBytes})`);
+
+  const agentsContent = fileContents['AGENTS.md'];
+  const agentsBytes = Buffer.byteLength(agentsContent, 'utf8');
+  assert.ok(agentsBytes <= MAX_PROMPT_BYTES, `AGENTS.md exceeds ${MAX_PROMPT_BYTES} bytes (${agentsBytes})`);
+  const agentsLines = agentsContent.split(/\r?\n/).length;
+  assert.ok(agentsLines <= MAX_AGENTS_MD_LINES, `AGENTS.md exceeds ${MAX_AGENTS_MD_LINES} lines (${agentsLines})`);
+
   const fmMatch = skillContent.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   assert.ok(fmMatch, 'skills/rainmaker/SKILL.md missing frontmatter');
   assert.match(fmMatch[1], /^disable-model-invocation:\s*true$/m);
   const descMatch = fmMatch[1].match(/^description:\s*"(.*)"$/m);
   assert.ok(descMatch, 'skills/rainmaker/SKILL.md missing quoted description');
-  assert.ok(Buffer.byteLength(descMatch[1], 'utf8') <= MAX_DESC_BYTES);
+  assert.ok(
+    Buffer.byteLength(descMatch[1], 'utf8') <= MAX_DESC_BYTES,
+    `skills/rainmaker/SKILL.md description exceeds ${MAX_DESC_BYTES} bytes`
+  );
+
+  const openaiYaml = fs.readFileSync(path.join(ROOT, 'skills', 'rainmaker', 'agents', 'openai.yaml'), 'utf8');
+  assert.match(openaiYaml, /^\s*allow_implicit_invocation:\s*false\b/m);
 });
