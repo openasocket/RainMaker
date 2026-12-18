@@ -712,3 +712,133 @@ test('4. Solo crew-graph SHA-256 release install, cargo fallback, and CrewFlashM
     assert.match(symOwnerRes.stderr, /Refusing symlinked/);
   });
 });
+
+test('5. Offline crew-graph version check (MIN_CREW_GRAPH_VERSION=0.4.0), --upgrade, and --enclave hard-block', () => {
+  assert.strictEqual(installer.MIN_CREW_GRAPH_VERSION, '0.4.0');
+  assert.strictEqual(installer.parseCrewGraphVersion('crew-graph 0.4.0\n'), '0.4.0');
+  assert.strictEqual(installer.parseCrewGraphVersion('crew-graph v0.3.12 (abc123)\n'), '0.3.12');
+  assert.strictEqual(installer.parseCrewGraphVersion('no version here'), null);
+  assert.strictEqual(installer.compareSemver('0.3.9', '0.4.0'), -1);
+  assert.strictEqual(installer.compareSemver('0.4.0', '0.4.0'), 0);
+  assert.strictEqual(installer.compareSemver('0.5.0', '0.4.0'), 1);
+
+  assert.strictEqual(installer.isEnclaveBlocked({}, false), false);
+  assert.strictEqual(installer.isEnclaveBlocked({}, true), true);
+  assert.strictEqual(installer.isEnclaveBlocked({ CREW_ENCLAVE: '1' }, false), true);
+  assert.strictEqual(installer.isEnclaveBlocked({ CREW_NO_NETWORK: 'true' }, false), true);
+
+  const parsedFlags = installer.parseCliArgs(['--upgrade', '--enclave']);
+  assert.strictEqual(parsedFlags.upgrade, true);
+  assert.strictEqual(parsedFlags.enclave, true);
+
+  withTempDirs((makeTmp) => {
+    const home = makeTmp('rm-cg-ver-home-');
+    const crewDir = path.join(home, 'crew');
+    const binDir = path.join(home, '.local', 'bin');
+    fs.mkdirSync(crewDir, { recursive: true });
+    fs.mkdirSync(binDir, { recursive: true });
+    const cgPath = path.join(binDir, process.platform === 'win32' ? 'crew-graph.exe' : 'crew-graph');
+    fs.writeFileSync(cgPath, '#!/bin/sh\necho "crew-graph 0.3.2"\n', { mode: 0o755 });
+    const baseEnv = { HOME: home, USERPROFILE: home, CREW_CONFIG_DIR: crewDir, PATH: '' };
+
+    // Outdated version detected offline without network calls
+    const outdatedPlan = installer.buildInstallPlan({
+      platform: 'darwin',
+      arch: 'arm64',
+      tools: ['crew-graph'],
+      managers: { cargo: '/usr/local/bin/cargo' },
+      env: baseEnv,
+      versionSpawnFn: (bin, args, opts) => {
+        assert.deepStrictEqual(args, ['--version']);
+        assert.strictEqual(opts.shell, false);
+        return { status: 0, stdout: 'crew-graph 0.3.2\n', stderr: '' };
+      },
+    });
+    assert.strictEqual(outdatedPlan.items[0].installedVersion, '0.3.2');
+    assert.strictEqual(outdatedPlan.items[0].minVersion, '0.4.0');
+    assert.strictEqual(outdatedPlan.items[0].outdated, true);
+    assert.strictEqual(outdatedPlan.items[0].action, 'already-installed');
+
+    // Current version >= 0.4.0 is not outdated
+    const currentPlan = installer.buildInstallPlan({
+      platform: 'darwin',
+      arch: 'arm64',
+      tools: ['crew-graph'],
+      managers: {},
+      env: baseEnv,
+      versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.4.0\n', stderr: '' }),
+    });
+    assert.strictEqual(currentPlan.items[0].installedVersion, '0.4.0');
+    assert.strictEqual(currentPlan.items[0].outdated, false);
+
+    // --upgrade plans upgrade and injects --force into cargo fallback args
+    const upgradePlan = installer.buildInstallPlan({
+      platform: 'darwin',
+      arch: 'arm64',
+      tools: ['crew-graph'],
+      managers: { cargo: '/usr/local/bin/cargo' },
+      env: baseEnv,
+      upgrade: true,
+      versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.3.2\n', stderr: '' }),
+    });
+    assert.strictEqual(upgradePlan.toUpgrade, 1);
+    assert.strictEqual(upgradePlan.items[0].action, 'upgrade');
+    assert.ok(upgradePlan.items[0].fallback.args.includes('--force'));
+    const dryUpgrade = installer.executeInstallPlan(upgradePlan, { dryRun: true, env: baseEnv });
+    assert.strictEqual(dryUpgrade.summary.wouldUpgrade, 1);
+    assert.strictEqual(dryUpgrade.results[0].status, 'would-upgrade');
+
+    // ownedByFlashmob + outdated version surfaces crew-flashmob graph upgrade hint
+    fs.writeFileSync(
+      path.join(crewDir, 'graph-owner.json'),
+      JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob', binary: 'crew-graph' }),
+      'utf8'
+    );
+    const ownedOutdated = installer.buildInstallPlan({
+      platform: 'darwin',
+      arch: 'arm64',
+      tools: ['crew-graph'],
+      managers: { cargo: '/usr/local/bin/cargo' },
+      env: baseEnv,
+      upgrade: true,
+      versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.3.2\n', stderr: '' }),
+    });
+    assert.strictEqual(ownedOutdated.items[0].action, 'managed-by-flashmob');
+    assert.strictEqual(ownedOutdated.items[0].outdated, true);
+    assert.match(ownedOutdated.items[0].note, /crew-flashmob graph upgrade/);
+    fs.rmSync(path.join(crewDir, 'graph-owner.json'), { force: true });
+
+    // --enclave and CREW_ENCLAVE=1 hard-block remote install/upgrade with zero fetchFn/spawnFn calls
+    for (const [label, opts] of [
+      ['--enclave', { enclave: true, env: baseEnv }],
+      ['CREW_ENCLAVE=1', { enclave: false, env: { ...baseEnv, CREW_ENCLAVE: '1' } }],
+    ]) {
+      const encPlan = installer.buildInstallPlan({
+        platform: 'darwin',
+        arch: 'arm64',
+        tools: ['crew-graph'],
+        managers: { cargo: '/usr/local/bin/cargo' },
+        upgrade: true,
+        env: opts.env,
+        enclave: opts.enclave,
+        versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.3.2\n', stderr: '' }),
+      });
+      assert.strictEqual(encPlan.enclave, true, `${label} must set plan.enclave`);
+      assert.strictEqual(encPlan.blockedEnclave, 1, `${label} must count blockedEnclave`);
+      assert.strictEqual(encPlan.items[0].action, 'blocked-enclave', `${label} must block upgrade`);
+      const encReport = installer.executeInstallPlan(encPlan, {
+        env: opts.env,
+        dryRun: false,
+        fetchFn: () => {
+          throw new Error(`${label} must never invoke fetchFn`);
+        },
+        spawnFn: () => {
+          throw new Error(`${label} must never invoke spawnFn`);
+        },
+      });
+      assert.strictEqual(encReport.summary.blockedEnclave, 1);
+      assert.strictEqual(encReport.results[0].status, 'blocked-enclave');
+      assert.strictEqual(encReport.results[0].ok, false);
+    }
+  });
+});

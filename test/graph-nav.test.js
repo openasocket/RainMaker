@@ -85,17 +85,20 @@ function runSessionStart(cwd, env) {
   return res.stdout;
 }
 
-test('standalone instructions enforce validate-environment-first lazy-load and skip-when-unconfigured contract for SlopTimize and Graph Nav', () => {
+test('standalone instructions enforce bootstrap-before-skip crew-graph gate, GRAPH-ABSENT signaling, and lazy-load contract for SlopTimize and Graph Nav', () => {
   const graphTokens = [
-    'command -v crew-graph st',
-    'test -f .crew/graph.json',
-    'st graph stats',
+    'CREW_GRAPH_NAVIGATION_MODE=disabled',
+    'command -v crew-graph',
+    '.crew/graph.json',
+    'crew-flashmob graph build',
+    'graph-owner.json',
+    'owner=crew-flashmob',
     'crew-graph build --json --owner rainmaker --respect-owner',
-    'crew-flashmob graph refresh',
     'graph-navigation.md',
     '$CREW_GRAPH_NAVIGATION_PROMPT',
     'executiveModel.graphNavigationPromptPath',
     '$CREW_CONFIG_DIR/registry.json',
+    'GRAPH-ABSENT: reason=<...>',
   ];
   const slopTokens = [
     'ST_DISABLED=1',
@@ -116,10 +119,19 @@ test('standalone instructions enforce validate-environment-first lazy-load and s
     for (const token of graphTokens) {
       assert.ok(graphText.includes(token), `${rel} graph-nav block missing "${token}"`);
     }
-    assert.match(graphText, /skip on non-code\/PM/i, `${rel} must explicitly skip non-code/PM tasks`);
-    assert.match(graphText, /unconfigured repos/i, `${rel} must explicitly skip unconfigured repos`);
+    assert.strictEqual(
+      graphText.includes('test -f .crew/graph.json'),
+      false,
+      `${rel} must not gate out build behind self-defeating "test -f .crew/graph.json"`
+    );
+    assert.ok(
+      graphText.indexOf('command -v crew-graph') < graphText.indexOf('.crew/graph.json'),
+      `${rel} must check "command -v crew-graph" before checking missing .crew/graph.json`
+    );
+    assert.match(graphText, /skip.*non-code\/PM/i, `${rel} must explicitly skip non-code/PM tasks`);
+    assert.match(graphText, /literal-grep/i, `${rel} must explicitly skip literal-grep tasks`);
     assert.match(graphText, /ONLY when .*active/i, `${rel} must gate graph lazy-load on active env`);
-    assert.match(graphText, /skip cleanly/i, `${rel} must instruct skipping graph cleanly when unconfigured`);
+    assert.match(graphText, /GRAPH-ABSENT/, `${rel} must instruct emitting GRAPH-ABSENT on code-repo skip/failure`);
 
     const slopLines = extractPointerBlock(text, /\*\*SlopTimize\b/i);
     assert.ok(slopLines.length <= 4, `${rel} sloptimize pointer must stay <= 4 lines (got ${slopLines.length})`);
