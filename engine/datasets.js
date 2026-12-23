@@ -25,6 +25,11 @@ const {
 const {
   sanitizeText,
 } = require('../hooks/ledger');
+const {
+  encodeToon,
+  capToonPayload,
+  parseOutputFormatFlag,
+} = require('./toon-format');
 
 const MAX_STDOUT_BYTES = 8192;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
@@ -1615,6 +1620,46 @@ function enforceBoundedJsonOutput(payload, options = {}) {
   };
 }
 
+function enforceBoundedToonOutput(payload, options = {}) {
+  const cwd = options.cwd || process.cwd();
+  const maxBytes = Number.isInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : MAX_STDOUT_BYTES;
+  // Reserve 1 byte for trailing newline when printed to stdout.
+  const toonBudget = Math.max(64, maxBytes - 1);
+
+  let wroteExplicitOut = false;
+  if (options.outPath) {
+    writeSpillFile(options.outPath, payload, cwd);
+    wroteExplicitOut = true;
+  }
+
+  const directPayload = options.outPath
+    ? { ...payload, truncated: false, outputPath: options.outPath }
+    : payload;
+  const directToon = encodeToon(directPayload);
+  const directBytes = Buffer.byteLength(directToon, 'utf8');
+  if (directBytes <= toonBudget) {
+    return {
+      toon: directToon,
+      bytes: directBytes,
+      truncated: false,
+      outputPath: options.outPath || null,
+    };
+  }
+
+  const displayOutPath = options.outPath || options.defaultOutPath || path.join('.local', 'datasets-report.json');
+  if (!wroteExplicitOut) {
+    writeSpillFile(displayOutPath, payload, cwd);
+  }
+
+  const toon = capToonPayload({ ...payload, outputPath: displayOutPath }, toonBudget);
+  return {
+    toon,
+    bytes: Buffer.byteLength(toon, 'utf8'),
+    truncated: true,
+    outputPath: displayOutPath,
+  };
+}
+
 function formatHumanSummary(report, outputPath = null) {
   const lines = [];
   if (report.mode === 'list') {
@@ -1659,7 +1704,9 @@ function parseCliArgs(argv = []) {
   let enclave = false;
   let outPath = null;
   let cwd = process.cwd();
-  let json = false;
+  let sawJson = false;
+  let sawToon = false;
+  const seenFormats = new Set();
   let help = false;
 
   const takeValue = (arg, idx, flagName) => {
@@ -1686,7 +1733,17 @@ function parseCliArgs(argv = []) {
     } else if (arg === '--enclave') {
       enclave = true;
     } else if (arg === '--json') {
-      json = true;
+      sawJson = true;
+    } else if (arg === '--toon') {
+      sawToon = true;
+    } else if (arg === '--format' || arg.startsWith('--format=')) {
+      const { value, nextIdx } = takeValue(arg, i, '--format');
+      i = nextIdx;
+      try {
+        seenFormats.add(parseOutputFormatFlag(value));
+      } catch (err) {
+        throw createCodedError(err.message, 'CLI_ARG_ERROR');
+      }
     } else if (arg === '-h' || arg === '--help') {
       help = true;
     } else if (arg === '--dataset' || arg.startsWith('--dataset=')) {
@@ -1734,11 +1791,26 @@ function parseCliArgs(argv = []) {
     }
   }
 
+  if (seenFormats.size > 1) {
+    throw createCodedError(`Conflicting --format values: ${[...seenFormats].join(', ')}`, 'CLI_ARG_ERROR');
+  }
+  const explicitFormat = seenFormats.size === 1 ? [...seenFormats][0] : null;
+  if (sawJson && sawToon) {
+    throw createCodedError('Conflicting output flags: --json and --toon cannot be combined', 'CLI_ARG_ERROR');
+  }
+  if (sawJson && explicitFormat === 'toon') {
+    throw createCodedError('Conflicting output flags: --json and --format toon cannot be combined', 'CLI_ARG_ERROR');
+  }
+  if (sawToon && explicitFormat === 'json') {
+    throw createCodedError('Conflicting output flags: --toon and --format json cannot be combined', 'CLI_ARG_ERROR');
+  }
+
   if (modes.size === 0) modes.add('list');
   if (modes.size > 1) {
     throw createCodedError(`Conflicting mode flags: ${[...modes].join(', ')}`, 'CLI_ARG_ERROR');
   }
 
+  const format = explicitFormat || (sawJson ? 'json' : (sawToon ? 'toon' : 'text'));
   const mode = [...modes][0];
   return {
     mode,
@@ -1751,7 +1823,9 @@ function parseCliArgs(argv = []) {
     enclave,
     outPath,
     cwd,
-    json,
+    json: format === 'json',
+    toon: format === 'toon',
+    format,
     help,
   };
 }
@@ -1761,8 +1835,29 @@ function cliHelpText() {
     'Usage: node engine/datasets.js (--list | --status | --verify [--dataset <id>] |',
     '  --query --dataset <id> [--filter <k=v>] [--limit <n>] |',
     '  --import-mirror <dir> --dataset <id> [--version <ver>])',
-    '  [--enclave] [--out <path>] [--cwd <path>] [--json]',
+    '  [--enclave] [--out <path>] [--cwd <path>] [--json | --format json|toon | --toon]',
   ].join('\n');
+}
+
+function detectRequestedErrorFormat(argv, err) {
+  const msg = String((err && err.message) || '');
+  if (/--format|--toon|Conflicting output flags|INVALID_OUTPUT_FORMAT/i.test(msg)) {
+    return 'text';
+  }
+  let explicit = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--json') explicit = 'json';
+    else if (a === '--toon') explicit = 'toon';
+    else if (a.startsWith('--format=')) {
+      const v = a.slice('--format='.length).trim().toLowerCase();
+      if (v === 'json' || v === 'toon') explicit = v;
+    } else if (a === '--format' && i + 1 < argv.length) {
+      const v = String(argv[i + 1]).trim().toLowerCase();
+      if (v === 'json' || v === 'toon') explicit = v;
+    }
+  }
+  return explicit || 'text';
 }
 
 function runCli(argv = process.argv.slice(2), env = process.env) {
@@ -1770,13 +1865,19 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
   try {
     opts = parseCliArgs(argv);
   } catch (err) {
-    const wantsJson = argv.includes('--json');
-    if (wantsJson) {
+    const errFmt = detectRequestedErrorFormat(argv, err);
+    if (errFmt === 'json') {
       const errOut = enforceBoundedJsonOutput(
         { ok: false, error: sanitizeText(err.message, 240), code: err.code || 'CLI_ARG_ERROR' },
         { maxBytes: MAX_STDOUT_BYTES }
       );
       process.stdout.write(errOut.json + '\n');
+    } else if (errFmt === 'toon') {
+      const errToon = capToonPayload(
+        { ok: false, error: sanitizeText(err.message, 240), code: err.code || 'CLI_ARG_ERROR' },
+        MAX_STDOUT_BYTES - 1
+      );
+      process.stdout.write(errToon + '\n');
     } else {
       process.stderr.write(`${sanitizeText(err.message, 500)}\n`);
     }
@@ -1865,23 +1966,39 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
       defaultOutPath = path.join('.local', `datasets-query-${opts.dataset}.json`);
     }
 
-    const bounded = enforceBoundedJsonOutput(payload, {
-      cwd: resolvedCwd,
-      outPath: opts.outPath,
-      defaultOutPath,
-      maxBytes: MAX_STDOUT_BYTES,
-    });
-
-    if (opts.json) {
-      process.stdout.write(bounded.json + '\n');
+    if (opts.format === 'toon') {
+      const boundedToon = enforceBoundedToonOutput(payload, {
+        cwd: resolvedCwd,
+        outPath: opts.outPath,
+        defaultOutPath,
+        maxBytes: MAX_STDOUT_BYTES,
+      });
+      process.stdout.write(boundedToon.toon + '\n');
     } else {
-      process.stdout.write(formatHumanSummary(bounded.data, bounded.outputPath) + '\n');
+      const bounded = enforceBoundedJsonOutput(payload, {
+        cwd: resolvedCwd,
+        outPath: opts.outPath,
+        defaultOutPath,
+        maxBytes: MAX_STDOUT_BYTES,
+      });
+
+      if (opts.json) {
+        process.stdout.write(bounded.json + '\n');
+      } else {
+        process.stdout.write(formatHumanSummary(bounded.data, bounded.outputPath) + '\n');
+      }
     }
     return payload.ok ? 0 : 1;
   } catch (err) {
     const code = err.code || 'DATASETS_ERROR';
     const exitCode = code === 'CLI_ARG_ERROR' ? 2 : 1;
-    if (opts.json) {
+    if (opts.format === 'toon') {
+      const errToon = capToonPayload(
+        { ok: false, error: sanitizeText(err.message, 240), code },
+        MAX_STDOUT_BYTES - 1
+      );
+      process.stdout.write(errToon + '\n');
+    } else if (opts.json) {
       const errOut = enforceBoundedJsonOutput(
         { ok: false, error: sanitizeText(err.message, 240), code },
         { maxBytes: MAX_STDOUT_BYTES }
@@ -1929,6 +2046,7 @@ module.exports = {
   loadModelPricingIndex,
   lookupModelPricing,
   enforceBoundedJsonOutput,
+  enforceBoundedToonOutput,
   formatHumanSummary,
   parseCliArgs,
   runCli,

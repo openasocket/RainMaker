@@ -43,6 +43,11 @@ const {
   isEnclaveEnabled,
   loadModelPricingIndex,
 } = require('./datasets');
+const {
+  encodeToon,
+  capToonPayload,
+  parseOutputFormatFlag,
+} = require('./toon-format');
 
 const MAX_STDOUT_BYTES = 8192;
 const MAX_INPUT_BYTES = 2 * 1024 * 1024;
@@ -3552,6 +3557,46 @@ function enforceBoundedJsonOutput(payload, options = {}) {
   };
 }
 
+function enforceBoundedToonOutput(payload, options = {}) {
+  const cwd = options.cwd || process.cwd();
+  const maxBytes = Number.isInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : MAX_STDOUT_BYTES;
+  // Reserve 1 byte for trailing newline when printed to stdout.
+  const toonBudget = Math.max(64, maxBytes - 1);
+
+  let wroteExplicitOut = false;
+  if (options.outPath) {
+    writeSpillFile(options.outPath, payload, cwd);
+    wroteExplicitOut = true;
+  }
+
+  const directPayload = options.outPath
+    ? { ...payload, truncated: false, outputPath: options.outPath }
+    : payload;
+  const directToon = encodeToon(directPayload);
+  const directBytes = Buffer.byteLength(directToon, 'utf8');
+  if (directBytes <= toonBudget) {
+    return {
+      toon: directToon,
+      bytes: directBytes,
+      truncated: false,
+      outputPath: options.outPath || null,
+    };
+  }
+
+  const displayOutPath = options.outPath || options.defaultOutPath || path.join('.local', 'roi-report.json');
+  if (!wroteExplicitOut) {
+    writeSpillFile(displayOutPath, payload, cwd);
+  }
+
+  const toon = capToonPayload({ ...payload, outputPath: displayOutPath }, toonBudget);
+  return {
+    toon,
+    bytes: Buffer.byteLength(toon, 'utf8'),
+    truncated: true,
+    outputPath: displayOutPath,
+  };
+}
+
 function formatHumanSummary(report, outputPath = null) {
   if (report.mode === 'check-diff') {
     const lines = [
@@ -3654,7 +3699,9 @@ function parseCliArgs(argv = []) {
   let cwd = process.cwd();
   let baseRef = null;
   let itemId = null;
-  let json = false;
+  let sawJson = false;
+  let sawToon = false;
+  const seenFormats = new Set();
   let help = false;
 
   const takeValue = (arg, idx, flagName) => {
@@ -3685,7 +3732,13 @@ function parseCliArgs(argv = []) {
     } else if (arg === '--audit-tiers') {
       modes.add('audit-tiers');
     } else if (arg === '--json') {
-      json = true;
+      sawJson = true;
+    } else if (arg === '--toon') {
+      sawToon = true;
+    } else if (arg === '--format' || arg.startsWith('--format=')) {
+      const { value, nextIdx } = takeValue(arg, i, '--format');
+      i = nextIdx;
+      seenFormats.add(parseOutputFormatFlag(value));
     } else if (arg === '-h' || arg === '--help') {
       help = true;
     } else if (arg === '--base' || arg.startsWith('--base=')) {
@@ -3725,16 +3778,64 @@ function parseCliArgs(argv = []) {
     }
   }
 
+  if (seenFormats.size > 1) {
+    throw new Error(`Conflicting --format values: ${[...seenFormats].join(', ')}`);
+  }
+  const explicitFormat = seenFormats.size === 1 ? [...seenFormats][0] : null;
+  if (sawJson && sawToon) {
+    throw new Error('Conflicting output flags: --json and --toon cannot be combined');
+  }
+  if (sawJson && explicitFormat === 'toon') {
+    throw new Error('Conflicting output flags: --json and --format toon cannot be combined');
+  }
+  if (sawToon && explicitFormat === 'json') {
+    throw new Error('Conflicting output flags: --toon and --format json cannot be combined');
+  }
+
+  const format = explicitFormat || (sawJson ? 'json' : (sawToon ? 'toon' : 'text'));
   if (modes.size === 0) modes.add('roi');
-  return { modes, engine, inputPath, outPath, cwd, baseRef, itemId, json, help };
+  return {
+    modes,
+    engine,
+    inputPath,
+    outPath,
+    cwd,
+    baseRef,
+    itemId,
+    json: format === 'json',
+    toon: format === 'toon',
+    format,
+    help,
+  };
 }
 
 function cliHelpText() {
   return [
     'Usage: node engine/roi-calc.js [--score] [--cutline] [--pace] [--roi]',
     '  [--check-diff [--base <ref>]] [--audit-delivery [--id <VAL-XX>]] [--triage-inbox] [--audit-tiers]',
-    '  [--engine auto|foundry|local] [--input <path>] [--out <path>] [--cwd <path>] [--json]',
+    '  [--engine auto|foundry|local] [--input <path>] [--out <path>] [--cwd <path>] [--json | --format json|toon | --toon]',
   ].join('\n');
+}
+
+function detectRequestedErrorFormat(argv, err) {
+  const msg = String((err && err.message) || '');
+  if ((err && err.code === 'INVALID_OUTPUT_FORMAT') || /--format|--toon|Conflicting output flags/i.test(msg)) {
+    return 'text';
+  }
+  let explicit = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--json') explicit = 'json';
+    else if (a === '--toon') explicit = 'toon';
+    else if (a.startsWith('--format=')) {
+      const v = a.slice('--format='.length).trim().toLowerCase();
+      if (v === 'json' || v === 'toon') explicit = v;
+    } else if (a === '--format' && i + 1 < argv.length) {
+      const v = String(argv[i + 1]).trim().toLowerCase();
+      if (v === 'json' || v === 'toon') explicit = v;
+    }
+  }
+  return explicit || 'text';
 }
 
 function runCli(argv = process.argv.slice(2), env = process.env) {
@@ -3742,13 +3843,19 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
   try {
     opts = parseCliArgs(argv);
   } catch (err) {
-    const wantsJson = argv.includes('--json');
-    if (wantsJson) {
+    const errFmt = detectRequestedErrorFormat(argv, err);
+    if (errFmt === 'json') {
       const errOut = enforceBoundedJsonOutput(
         { ok: false, error: sanitizeText(err.message, 240), code: 'CLI_ARG_ERROR' },
         { maxBytes: MAX_STDOUT_BYTES }
       );
       process.stdout.write(errOut.json + '\n');
+    } else if (errFmt === 'toon') {
+      const errToon = capToonPayload(
+        { ok: false, error: sanitizeText(err.message, 240), code: 'CLI_ARG_ERROR' },
+        MAX_STDOUT_BYTES - 1
+      );
+      process.stdout.write(errToon + '\n');
     } else {
       process.stderr.write(`${sanitizeText(err.message, 500)}\n`);
     }
@@ -3830,21 +3937,37 @@ function runCli(argv = process.argv.slice(2), env = process.env) {
       selected = basePayload;
     }
 
-    const bounded = enforceBoundedJsonOutput(selected, {
-      cwd: resolvedCwd,
-      outPath: opts.outPath,
-      defaultOutPath,
-      maxBytes: MAX_STDOUT_BYTES,
-    });
-
-    if (opts.json) {
-      process.stdout.write(bounded.json + '\n');
+    if (opts.format === 'toon') {
+      const boundedToon = enforceBoundedToonOutput(selected, {
+        cwd: resolvedCwd,
+        outPath: opts.outPath,
+        defaultOutPath,
+        maxBytes: MAX_STDOUT_BYTES,
+      });
+      process.stdout.write(boundedToon.toon + '\n');
     } else {
-      process.stdout.write(formatHumanSummary(bounded.data, bounded.outputPath) + '\n');
+      const bounded = enforceBoundedJsonOutput(selected, {
+        cwd: resolvedCwd,
+        outPath: opts.outPath,
+        defaultOutPath,
+        maxBytes: MAX_STDOUT_BYTES,
+      });
+
+      if (opts.json) {
+        process.stdout.write(bounded.json + '\n');
+      } else {
+        process.stdout.write(formatHumanSummary(bounded.data, bounded.outputPath) + '\n');
+      }
     }
     return 0;
   } catch (err) {
-    if (opts.json) {
+    if (opts.format === 'toon') {
+      const errToon = capToonPayload(
+        { ok: false, error: sanitizeText(err.message, 240), code: err.code || 'ROI_CALC_ERROR' },
+        MAX_STDOUT_BYTES - 1
+      );
+      process.stdout.write(errToon + '\n');
+    } else if (opts.json) {
       const errOut = enforceBoundedJsonOutput(
         { ok: false, error: sanitizeText(err.message, 240), code: err.code || 'ROI_CALC_ERROR' },
         { maxBytes: MAX_STDOUT_BYTES }
@@ -3901,6 +4024,7 @@ module.exports = {
   isP0SafeItem,
   selectModePayload,
   enforceBoundedJsonOutput,
+  enforceBoundedToonOutput,
   formatHumanSummary,
   parseCliArgs,
   runCli,

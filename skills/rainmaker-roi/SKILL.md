@@ -47,7 +47,7 @@ Explicitly report **`Local Control Plane Tokens ($0.00)`** vs. **`Frontier Harne
 
 ## 4. On-Demand Tooling (Zero Standby Cost)
 
-Run deterministic engines strictly on demand (never in standby hooks; default JSON stdout capped at `<= 8 KiB`):
+Run deterministic engines strictly on demand (never in standby hooks; `--json` or opt-in `--format toon` stdout capped at `<= 8 KiB`):
 - **`engine/roi-calc.js`:**
   - `node engine/roi-calc.js --roi --json` — aggregate `.rainmaker.json`, `.ai-audit/`, and session telemetry into `VV/$`, churn burn, and budget cap.
   - `node engine/roi-calc.js --audit-delivery [--id <VAL-XX>] --json` — enforce `Measured` delivery gate, verbatim `acceptanceProof`, and `INV-LLM-07` churn caps.

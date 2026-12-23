@@ -32,7 +32,7 @@ Evaluate the proposal or repository across four dimensions:
 
 ## 3. On-Demand Tooling (Zero Standby Cost)
 
-Run offline datasets, fenced connectors, and ROI checks strictly on demand (`<= 8 KiB` JSON stdout; never inline dataset tables):
+Run offline datasets, fenced connectors, and ROI checks strictly on demand (`<= 8 KiB` `--json` or opt-in `--format toon` stdout; never inline dataset tables):
 - **`engine/datasets.js` (offline `--enclave`-safe benchmark queries):**
   - `node engine/datasets.js --list --json` and `node engine/datasets.js --status --json` (`us-census-naics-bls`, `saas-pricing-benchmarks`, `sec-edgar-snapshots`, `litellm-model-pricing`).
   - `node engine/datasets.js --query --dataset us-census-naics-bls --filter naics=<prefix> --limit 10 --json` — TAM/SAM/SOM sizing.
