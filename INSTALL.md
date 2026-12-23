@@ -33,6 +33,7 @@ The installer writes atomic, regular file copies (`0o600` config/registry writes
 | `--harness <id[,id...]>` | Sync only selected harness(es); repeatable or CSV (alias: `--harnesses`) |
 | `--pull` | Opt-in git pull: fast-forwards a clean `main` branch from `origin` before syncing |
 | `--no-pull` | Explicitly skip git pull before syncing (pull is opt-in and skipped by default) |
+| `--no-hooks` | Sync plugin files without enabling eager hooks (also `CREW_MANAGED_INSTALL=1`) |
 | `--antigravity-mode=<skills\|agents>` | Set Antigravity delegation mode (default: `skills`; aliases: `skills\|skill\|1x\|off\|disabled\|false\|0` vs. `agents\|agent\|custom\|4x\|on\|enabled\|true\|1`) |
 | `--antigravity-skills` | Shortcut for `--antigravity-mode=skills` (`1x` quota default) |
 | `--antigravity-agents` | Shortcut for `--antigravity-mode=agents` (`4x` custom agents rollback) |
@@ -47,7 +48,7 @@ Tooling preferences are persisted under `$XDG_CONFIG_HOME/rainmaker/config.json`
 
 | Target ID | Harness / Registry | Install / Sync Location & Behavior |
 |---|---|---|
-| `claude` | Claude Code | Updates marketplace & plugin (`claude plugin ...`), syncs `$CLAUDE_CONFIG_DIR/plugins/marketplaces/rainmaker/` and `$CLAUDE_CONFIG_DIR/plugins/cache/rainmaker/rainmaker/<version>/` (default `~/.claude/...`, overridden by `$CLAUDE_CONFIG_DIR`), prunes older caches, and updates `known_marketplaces.json`, `installed_plugins.json`, and `settings.json` |
+| `claude` | Claude Code | Updates marketplace & plugin (`claude plugin ...`), syncs `$CLAUDE_CONFIG_DIR/plugins/marketplaces/rainmaker/` and `$CLAUDE_CONFIG_DIR/plugins/cache/rainmaker/rainmaker/<version>/` (or discovers `~/.claude` + all valid `~/.claude-*` profiles when `CLAUDE_CONFIG_DIR` is unset), prunes older caches, updates `known_marketplaces.json`, `installed_plugins.json`, and `settings.json`, and links `@~/.claude/CLAUDE.md` on secondary profiles without duplicating managed blocks |
 | `codex` | OpenAI Codex | Migrates legacy `features.multi_agent` config via `scripts/codex-config.js`, updates Codex plugin (`codex plugin ...`), syncs `$CODEX_HOME/plugins/cache/rainmaker/rainmaker/<version>/` (default `~/.codex/...`), prunes old caches, and updates `config.toml` |
 | `copilot` | GitHub Copilot CLI | Adds marketplace and installs/updates `rainmaker@rainmaker` via `copilot plugin` CLI (CLI-only) |
 | `grok` | Grok CLI | Installs via `grok plugin install ... --trust`, merges `[plugins].enabled` in `~/.grok/config.toml`, syncs `~/.grok/installed-plugins/` and `registry.json` |
@@ -67,7 +68,9 @@ Tooling preferences are persisted under `$XDG_CONFIG_HOME/rainmaker/config.json`
 
 | Variable | Scope | Effect |
 |---|---|---|
-| `CLAUDE_CONFIG_DIR` | Installer & hooks | Overrides default `~/.claude` root for plugin cache, manifests, and peer detection |
+| `CLAUDE_CONFIG_DIR` | Installer & hooks | Targets a single Claude profile root instead of auto-discovering `~/.claude` + `~/.claude-*` siblings; hooks check `CLAUDE_CONFIG_DIR` first with safe read-only fallback to `~/.claude` |
+| `CREW_CLAUDE_NO_IMPORT` | Installer (`scripts/install-all.js`) | When `1`, opts secondary Claude profiles (`CLAUDE_CONFIG_DIR != ~/.claude`) out of `@~/.claude/CLAUDE.md` auto-linking |
+| `CREW_MANAGED_INSTALL` | Installer (`scripts/install-all.js`) | When `1`, behaves like `--no-hooks` (caches plugins without enabling eager per-persona hooks) |
 | `CODEX_HOME` | Installer & hooks | Overrides default `~/.codex` root for plugin cache, `config.toml`, and peer detection |
 | `CURSOR_CONFIG_DIR` | Installer & hooks | Overrides default `~/.cursor` root for plugin, skills, agents, rules, `hooks.json`, and peer detection |
 | `CREW_CONFIG_DIR` | Installer & hooks | Overrides default `~/.config/crew` root for Crew Registry, session state, and 3-tier memory |

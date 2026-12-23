@@ -62,7 +62,16 @@ function personaLabel(persona) {
 function claudeDir(env = process.env) {
   const safeEnv = env || process.env;
   const home = safeEnv.HOME || safeEnv.USERPROFILE || os.homedir();
-  return safeEnv.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
+  const raw = typeof safeEnv.CLAUDE_CONFIG_DIR === 'string' ? safeEnv.CLAUDE_CONFIG_DIR.trim() : '';
+  return raw ? path.resolve(raw) : path.join(home, '.claude');
+}
+
+function claudeSearchDirs(env = process.env) {
+  const safeEnv = env || process.env;
+  const home = safeEnv.HOME || safeEnv.USERPROFILE || os.homedir();
+  const active = claudeDir(safeEnv);
+  const fallback = path.resolve(path.join(home, '.claude'));
+  return active === fallback ? [active] : [active, fallback];
 }
 
 function telemetryDir(env = process.env) {
@@ -241,6 +250,7 @@ module.exports = {
   configBase,
   crewConfigDir,
   claudeDir,
+  claudeSearchDirs,
   telemetryDir,
   rainmakerConfigPath,
   sanitizeRegularPromptFile,

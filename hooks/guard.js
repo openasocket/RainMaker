@@ -334,30 +334,36 @@ function tokenizeShell(segment) {
     if (ch === '\\' && quote !== "'") { esc = true; continue; }
     if (quote) { if (ch === quote) quote = null; else cur += ch; continue; }
     if (ch === '"' || ch === "'") { quote = ch; continue; }
-    if (/\s/.test(ch)) { if (cur) { tokens.push(cur); cur = ''; } continue; }
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v') {
+      if (cur) { tokens.push(cur); cur = ''; }
+      continue;
+    }
     cur += ch;
   }
   if (cur) tokens.push(cur);
   return tokens;
 }
 
-function extractShellMutatedPaths(command) {
+function extractShellMutatedPaths(command, precomputedSegments = null) {
   const targets = [];
   const raw = String(command || '');
   if (!raw.trim()) return targets;
 
-  const redirRe = /(?:(?<![<\d])\d+|(?<!<)&)?(?<!<)(?:>>?|>\||<>)\s*("[^"]+"|'[^']+'|[^\s;&|]+)/g;
-  let m;
-  while ((m = redirRe.exec(raw)) !== null) {
-    const t = m[1];
-    if (t && !t.startsWith('&')) {
-      targets.push({ op: 'redirect', raw: t, norm: normalizePosix(t), line: lineOf(raw, m.index) });
+  if (raw.includes('>')) {
+    const redirRe = /(?:(?<![<\d])\d+|(?<!<)&)?(?<!<)(?:>>?|>\||<>)\s*("[^"]+"|'[^']+'|[^\s;&|]+)/g;
+    let m;
+    while ((m = redirRe.exec(raw)) !== null) {
+      const t = m[1];
+      if (t && !t.startsWith('&')) {
+        targets.push({ op: 'redirect', raw: t, norm: normalizePosix(t), line: lineOf(raw, m.index) });
+      }
     }
   }
 
   let simCwd = '';
   const seenTargets = new Set();
-  for (const seg of splitShellSegments(raw)) {
+  const segments = precomputedSegments || splitShellSegments(raw);
+  for (const seg of segments) {
     const tokens = tokenizeShell(seg);
     if (!tokens.length) continue;
     let idx = 0;
@@ -461,7 +467,9 @@ function extractShellMutatedPaths(command) {
 // Normalizes path-like tokens containing relative segments (../, ./, or backslashes) inside shell commands
 // without mutating URLs or sed substitution patterns.
 function normalizeShellPaths(rawCmd) {
-  return String(rawCmd || '').replace(/[^\s;&|"'`<>()=]+/g, (tok) => {
+  const s = String(rawCmd || '');
+  if (!s.includes('..') && !s.includes('./') && !s.includes('\\')) return s;
+  return s.replace(/[^\s;&|"'`<>()=]+/g, (tok) => {
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(tok)) return tok;
     if (/^[sy]\//.test(tok)) return tok;
     if (tok.includes('..') || tok.startsWith('./') || tok.startsWith('.\\')) {
@@ -535,6 +543,7 @@ function splitShellSegments(cmd) {
 function extractShellRedirects(segment) {
   const s = String(segment || '');
   const out = [];
+  if (!s.includes('>')) return out;
   let inSingle = false;
   let inDouble = false;
   let escaped = false;
@@ -597,7 +606,21 @@ function fileMatchesBasename(normPath, baseName) {
 }
 
 function segmentReferencesFile(normSegment, baseName) {
-  return new RegExp(`(?:^|[\\s/'"=(,])${escapeRegex(baseName)}(?=$|[\\s;&|"'\`),])`).test(normSegment);
+  const s = String(normSegment || '');
+  if (!s.includes(baseName)) return false;
+  return new RegExp(`(?:^|[\\s/'"=(,])${escapeRegex(baseName)}(?=$|[\\s;&|"'\`),])`).test(s);
+}
+
+function buildShellContext(rawCmd) {
+  const rawSegments = splitShellSegments(rawCmd);
+  const mutatedPaths = extractShellMutatedPaths(rawCmd, rawSegments);
+  const segments = rawSegments.map((rawSeg) => {
+    const normSeg = normalizeShellPaths(rawSeg);
+    const rawRedirects = extractShellRedirects(rawSeg);
+    const redirects = normSeg === rawSeg ? rawRedirects : extractShellRedirects(normSeg);
+    return { rawSeg, normSeg, redirects, rawRedirects };
+  });
+  return { rawCmd, rawSegments, mutatedPaths, segments };
 }
 
 function formatSensitiveDetail(issue) {
@@ -606,21 +629,20 @@ function formatSensitiveDetail(issue) {
   return `sensitive value, URL, internal hostname, IP, email, or absolute local path ("${issue.snippet}...")`;
 }
 
-function findVibesTamper(tool, input, cwd = process.cwd()) {
+function findVibesTamper(tool, input, cwd = process.cwd(), shellCtx = null) {
   const i = input || {};
   const t = normalizeTool(tool);
   const realCache = new Map();
   if (SHELL_TOOLS.has(t)) {
-    const rawCmd = String(i.command ?? i.cmd ?? i.CommandLine ?? '');
+    const rawCmd = shellCtx ? shellCtx.rawCmd : String(i.command ?? i.cmd ?? i.CommandLine ?? '');
     if (!rawCmd) return null;
-    for (const hit of extractShellMutatedPaths(rawCmd)) {
+    const ctx = shellCtx || buildShellContext(rawCmd);
+    for (const hit of ctx.mutatedPaths) {
       if (isVibesPath(hit.raw || hit.norm, cwd, realCache)) {
         return { where: hit.norm || 'this command', line: hit.line || 1 };
       }
     }
-    for (const rawSeg of splitShellSegments(rawCmd)) {
-      const normSeg = normalizeShellPaths(rawSeg);
-      const redirects = extractShellRedirects(normSeg);
+    for (const { normSeg, redirects } of ctx.segments) {
       if (redirects.some((r) => isVibesPath(r.rawTarget || r.target, cwd, realCache))) {
         return { where: 'this command', line: 1 };
       }
@@ -638,7 +660,7 @@ function findVibesTamper(tool, input, cwd = process.cwd()) {
   return null;
 }
 
-function findCrewPolicyTamper(tool, input, cwd = process.cwd()) {
+function findCrewPolicyTamper(tool, input, cwd = process.cwd(), shellCtx = null) {
   const i = input || {};
   const t = normalizeTool(tool);
   const realCache = new Map();
@@ -651,16 +673,15 @@ function findCrewPolicyTamper(tool, input, cwd = process.cwd()) {
     return null;
   }
   if (SHELL_TOOLS.has(t)) {
-    const rawCmd = String(i.command ?? i.cmd ?? i.CommandLine ?? '');
+    const rawCmd = shellCtx ? shellCtx.rawCmd : String(i.command ?? i.cmd ?? i.CommandLine ?? '');
     if (!rawCmd) return null;
-    for (const hit of extractShellMutatedPaths(rawCmd)) {
+    const ctx = shellCtx || buildShellContext(rawCmd);
+    for (const hit of ctx.mutatedPaths) {
       if (isTargetBasename(hit.raw || hit.norm, CREW_POLICY_FILE, cwd, realCache)) {
         return `rainmaker blocked this ${tool} command: .crew.json is a read-only Crew Executive Policy store and cannot be mutated, linked, or deleted via shell commands.`;
       }
     }
-    for (const rawSeg of splitShellSegments(rawCmd)) {
-      const normSeg = normalizeShellPaths(rawSeg);
-      const redirects = extractShellRedirects(normSeg);
+    for (const { normSeg, redirects } of ctx.segments) {
       if (redirects.some((r) => isTargetBasename(r.rawTarget || r.target, CREW_POLICY_FILE, cwd, realCache))) {
         return `rainmaker blocked this ${tool} command: .crew.json is a read-only Crew Executive Policy store and cannot be modified via shell redirection.`;
       }
@@ -731,7 +752,7 @@ function getActiveCrewPersona(env = process.env) {
   return ACTIVE_PERSONA_RE.test(raw) ? raw : '';
 }
 
-function findCrewStoreTamper(tool, input, level = 'full', env = process.env, cwd = process.cwd()) {
+function findCrewStoreTamper(tool, input, level = 'full', env = process.env, cwd = process.cwd(), shellCtx = null) {
   const i = input || {};
   const t = normalizeTool(tool);
   const safeEnv = env || process.env;
@@ -788,10 +809,11 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env, cwd
   }
 
   if (SHELL_TOOLS.has(t)) {
-    const rawCmd = String(i.command ?? i.cmd ?? i.CommandLine ?? '');
+    const rawCmd = shellCtx ? shellCtx.rawCmd : String(i.command ?? i.cmd ?? i.CommandLine ?? '');
     if (!rawCmd) return null;
+    const ctx = shellCtx || buildShellContext(rawCmd);
 
-    for (const hit of extractShellMutatedPaths(rawCmd)) {
+    for (const hit of ctx.mutatedPaths) {
       const siblingHit = siblingStores.find((store) => isTargetBasename(hit.raw || hit.norm, store, cwd, realCache));
       if (siblingHit) {
         return `rainmaker blocked this ${tool} mutation of sibling crew store (${siblingHit}): violates Single-Owner Store Rule — RainMaker may only read ${siblingHit} and must never mutate sibling Crew stores.`;
@@ -815,13 +837,10 @@ function findCrewStoreTamper(tool, input, level = 'full', env = process.env, cwd
       }
     }
 
-    const rawSegments = splitShellSegments(rawCmd);
+    const { rawSegments, segments } = ctx;
 
-    for (let segIdx = 0; segIdx < rawSegments.length; segIdx++) {
-      const rawSeg = rawSegments[segIdx];
-      const normSeg = normalizeShellPaths(rawSeg);
-      const redirects = extractShellRedirects(normSeg);
-      const rawRedirects = extractShellRedirects(rawSeg);
+    for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+      const { rawSeg, normSeg, redirects, rawRedirects } = segments[segIdx];
 
       // 1. Dynamic sibling single-owner Crew stores
       for (const siblingStore of siblingStores) {
@@ -971,17 +990,20 @@ function check(tool, input, level, env = process.env, cwd = process.cwd()) {
 
   const t = normalizeTool(tool);
   const effectiveCwd = cwd || (input && input.cwd) || process.cwd();
+  const isShell = SHELL_TOOLS.has(t);
+  const rawShellCmd = isShell ? String((input && (input.command ?? input.cmd ?? input.CommandLine)) ?? '') : '';
+  const shellCtx = isShell && rawShellCmd ? buildShellContext(rawShellCmd) : null;
 
-  const vibes = findVibesTamper(tool, input, effectiveCwd);
+  const vibes = findVibesTamper(tool, input, effectiveCwd, shellCtx);
   if (vibes) {
     return `rainmaker blocked this ${tool}: it modifies or deletes an immutable VIBES provenance or evidence artifact (${vibes.where}, line ${vibes.line}). ` +
       'All paths under .ai-audit/** (manifest.json, annotations.jsonl, blobs/, attestations/, incidents/, evidence/, audit.db, and all other audit files) are content-addressed audit records owned by VIBES hooks and CLIs.';
   }
 
-  const policyDeny = findCrewPolicyTamper(tool, input, effectiveCwd);
+  const policyDeny = findCrewPolicyTamper(tool, input, effectiveCwd, shellCtx);
   if (policyDeny) return policyDeny;
 
-  const storeDeny = findCrewStoreTamper(tool, input, level, safeEnv, effectiveCwd);
+  const storeDeny = findCrewStoreTamper(tool, input, level, safeEnv, effectiveCwd, shellCtx);
   if (storeDeny) return storeDeny;
 
   const memoryDeny = findMemoryPoisoning(tool, input, safeEnv, effectiveCwd);
